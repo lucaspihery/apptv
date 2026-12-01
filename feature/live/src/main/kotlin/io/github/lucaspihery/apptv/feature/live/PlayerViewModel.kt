@@ -47,11 +47,19 @@ data class PlayerUiState(
     val programs: List<Program> = emptyList(),
     /** Qualité mesurée du flux en cours (définition, images par seconde), `null` avant la mesure. */
     val quality: StreamQuality? = null,
+    /** Liste de zapping (guide en mini lecteur). */
+    val channels: List<LiveChannel> = emptyList(),
+    /** Index de la chaîne en lecture dans [channels], -1 si rien n'est lancé. */
+    val playingIndex: Int = -1,
+    val favorites: Set<String> = emptySet(),
+    /** Liste chargée (le guide peut s'afficher). */
+    val ready: Boolean = false,
 )
 
 /**
  * Lecteur du direct. Arguments de navigation : `categoryId` (null = toutes) et
  * `index` dans la liste de cette catégorie. Haut/bas zappent dans cette liste.
+ * Sans `index` (ouverture du guide depuis le menu), rien n'est lancé avant le choix d'une chaîne.
  */
 @OptIn(UnstableApi::class)
 @HiltViewModel
@@ -60,12 +68,14 @@ class PlayerViewModel @Inject constructor(
     savedState: SavedStateHandle,
     private val live: LiveRepository,
     private val favorites: FavoritesRepository,
-    private val epg: EpgRepository,
+    val epg: EpgRepository,
     private val history: WatchHistoryRepository,
 ) : ViewModel() {
 
     private val categoryId: String? = savedState.get<String>(ARG_CATEGORY)?.takeIf { it.isNotEmpty() }
-    private var index: Int = savedState.get<Int>(ARG_INDEX) ?: 0
+    /** Faux quand on arrive par le guide : l'aperçu attend qu'on choisisse une chaîne. */
+    val autoplay: Boolean = savedState.contains(ARG_INDEX)
+    private var index: Int = savedState.get<Int>(ARG_INDEX) ?: -1
     private var channels: List<LiveChannel> = emptyList()
     private var tuneJob: Job? = null
     private var epgJob: Job? = null
@@ -113,12 +123,27 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             val catalog = (live.catalog() as? CoreResult.Ok)?.value
             channels = catalog?.playlist(categoryId, favorites.favorites.first(), history.history.first()).orEmpty()
-            if (channels.isEmpty()) {
-                _state.update { it.copy(buffering = false, error = "Chaîne introuvable.") }
-            } else {
-                tune(index.coerceIn(0, channels.lastIndex))
+            _state.update { it.copy(channels = channels, ready = true) }
+            when {
+                channels.isEmpty() -> _state.update { it.copy(buffering = false, error = "Chaîne introuvable.") }
+                autoplay -> tune(index.coerceIn(0, channels.lastIndex))
+                else -> _state.update { it.copy(buffering = false) }
             }
         }
+        viewModelScope.launch {
+            favorites.favorites.collect { favs -> _state.update { it.copy(favorites = favs) } }
+        }
+    }
+
+    /** Guide : lance la chaîne [i] dans le mini lecteur (rien si elle passe déjà). */
+    fun select(i: Int) {
+        if (i !in channels.indices) return
+        if (i == index && _state.value.channel != null && _state.value.error == null) return
+        tune(i)
+    }
+
+    fun toggleFavorite(channel: LiveChannel) {
+        viewModelScope.launch { favorites.toggle(channel) }
     }
 
     fun next() = zap(+1)
@@ -126,11 +151,11 @@ class PlayerViewModel @Inject constructor(
 
     /** Relance la chaîne courante (après une erreur). */
     fun retry() {
-        if (channels.isNotEmpty()) tune(index)
+        if (index in channels.indices) tune(index)
     }
 
     private fun zap(step: Int) {
-        if (channels.size < 2) return
+        if (channels.size < 2 || index !in channels.indices) return
         tune(Math.floorMod(index + step, channels.size))
     }
 
@@ -138,12 +163,15 @@ class PlayerViewModel @Inject constructor(
         index = i
         val channel = channels[i]
         _state.update {
-            PlayerUiState(
+            it.copy(
                 channel = channel,
                 position = i + 1,
                 total = channels.size,
                 buffering = true,
+                error = null,
                 programs = epg.cached(channel).orEmpty(),
+                quality = null,
+                playingIndex = i,
             )
         }
         tuneJob?.cancel()

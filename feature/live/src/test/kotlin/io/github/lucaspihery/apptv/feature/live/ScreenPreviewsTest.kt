@@ -128,10 +128,47 @@ class ScreenPreviewsTest {
     @Test
     fun guide_tv() {
         compose.setContent {
-            ApptvTheme { GuideScreen(GuideUiState(loading = false, title = "France | TNT", channels = channels), epg) {} }
+            ApptvTheme {
+                GuideScreen(
+                    state = guideState(),
+                    epg = epg,
+                    // Fond gris à la place de la vidéo.
+                    preview = { Box(it.background(Color(0xFF2A2F3A))) },
+                    actions = GuideActions({}, {}),
+                )
+            }
         }
         shoot("4-guide-tv")
     }
+
+    @Test
+    fun guide_sans_programmes() {
+        // Guide absent pour une partie des chaînes : une seule case discrète par ligne.
+        val partial = object : EpgRepository {
+            override fun cached(channel: LiveChannel, minCount: Int): List<Program> =
+                if ((channel.streamId ?: 0L) % 3L == 0L) epg.cached(channel, minCount) else emptyList()
+
+            override suspend fun programs(channel: LiveChannel, minCount: Int) = cached(channel, minCount)
+        }
+        compose.setContent {
+            ApptvTheme {
+                GuideScreen(guideState(), partial, { Box(it.background(Color(0xFF2A2F3A))) }, GuideActions({}, {}))
+            }
+        }
+        shoot("7-guide-sans-programmes")
+    }
+
+    private fun guideState() = PlayerUiState(
+        channel = channels[1],
+        position = 2,
+        total = channels.size,
+        buffering = false,
+        quality = StreamQuality(1080, 50, measured = true),
+        channels = channels,
+        playingIndex = 1,
+        favorites = setOf(channels[0].key, channels[2].key),
+        ready = true,
+    )
 
     @Test
     fun bandeau_de_zapping() {
