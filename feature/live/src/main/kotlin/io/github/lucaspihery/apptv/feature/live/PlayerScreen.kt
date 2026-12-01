@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
@@ -75,6 +76,7 @@ fun PlayerRoute(onExit: () -> Unit, viewModel: PlayerViewModel = hiltViewModel()
     val startedInGuide = !viewModel.autoplay
     var mode by rememberSaveable { mutableStateOf(if (startedInGuide) PlayerMode.GUIDE else PlayerMode.FULLSCREEN) }
 
+    var openCategories by remember { mutableStateOf(false) }
     val activity = LocalContext.current as? Activity
     val fullscreen = mode == PlayerMode.FULLSCREEN
     DisposableEffect(activity) {
@@ -114,10 +116,11 @@ fun PlayerRoute(onExit: () -> Unit, viewModel: PlayerViewModel = hiltViewModel()
     Box(
         Modifier
             .fillMaxSize()
-            .onPreviewKeyEvent { e ->
+            // Après les enfants (onKeyEvent) : le panneau des catégories gère son retour lui-même.
+            .onKeyEvent { e ->
                 if (e.key == Key.Back) {
                     if (e.type == KeyEventType.KeyUp) back()
-                    return@onPreviewKeyEvent true
+                    return@onKeyEvent true
                 }
                 false
             },
@@ -133,10 +136,21 @@ fun PlayerRoute(onExit: () -> Unit, viewModel: PlayerViewModel = hiltViewModel()
                             Key.DirectionUp, Key.ChannelUp -> { viewModel.next(); true }
                             Key.DirectionDown, Key.ChannelDown -> { viewModel.previous(); true }
                             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                                if (state.error != null) viewModel.retry() else mode = PlayerMode.GUIDE
+                                if (state.error != null) {
+                                    viewModel.retry()
+                                } else {
+                                    openCategories = false
+                                    mode = PlayerMode.GUIDE
+                                }
                                 true
                             }
-                            Key.DirectionLeft, Key.Menu, Key.Guide -> { mode = PlayerMode.GUIDE; true }
+                            Key.DirectionLeft -> {
+                                // Comme les lecteurs IPTV courants : gauche affiche les catégories.
+                                openCategories = true
+                                mode = PlayerMode.GUIDE
+                                true
+                            }
+                            Key.Menu, Key.Guide -> { openCategories = false; mode = PlayerMode.GUIDE; true }
                             Key.DirectionRight, Key.Info -> { bannerTick++; true }
                             else -> false
                         }
@@ -169,7 +183,9 @@ fun PlayerRoute(onExit: () -> Unit, viewModel: PlayerViewModel = hiltViewModel()
                         }
                     },
                     toggleFavorite = viewModel::toggleFavorite,
+                    selectCategory = viewModel::selectCategory,
                 ),
+                categoriesOpenAtStart = openCategories,
             )
         }
     }

@@ -158,6 +158,22 @@ class ScreenPreviewsTest {
         shoot("7-guide-sans-programmes")
     }
 
+    @Test
+    fun guide_categories() {
+        compose.setContent {
+            ApptvTheme {
+                GuideScreen(
+                    guideState(),
+                    epg,
+                    { Box(it.background(Color(0xFF2A2F3A))) },
+                    GuideActions({}, {}),
+                    categoriesOpenAtStart = true,
+                )
+            }
+        }
+        shoot("8-guide-categories")
+    }
+
     private fun guideState() = PlayerUiState(
         channel = channels[1],
         position = 2,
@@ -168,6 +184,8 @@ class ScreenPreviewsTest {
         playingIndex = 1,
         favorites = setOf(channels[0].key, channels[2].key),
         ready = true,
+        categories = state().categories,
+        categoryId = "c",
     )
 
     @Test

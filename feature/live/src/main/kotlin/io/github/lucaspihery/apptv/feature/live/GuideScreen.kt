@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -57,6 +58,7 @@ import io.github.lucaspihery.apptv.core.data.live.EpgRepository
 import io.github.lucaspihery.apptv.core.data.live.LiveChannel
 import io.github.lucaspihery.apptv.core.data.live.Program
 import io.github.lucaspihery.apptv.core.data.live.StreamQuality
+import io.github.lucaspihery.apptv.core.designsystem.component.GlassClickable
 import io.github.lucaspihery.apptv.core.designsystem.glass.GlassBackground
 import io.github.lucaspihery.apptv.core.designsystem.theme.Glass
 import io.github.lucaspihery.apptv.core.designsystem.theme.overscanPadding
@@ -66,6 +68,7 @@ import java.util.Locale
 
 object GuideTags {
     const val ROW = "guide.row"
+    const val CATEGORY = "guide.category"
 }
 
 /** Actions du guide : OK sur une ligne, appui long sur OK. */
@@ -73,13 +76,27 @@ class GuideActions(
     /** OK : aperçu de la chaîne dans le mini lecteur, ou plein écran si elle y passe déjà. */
     val select: (index: Int) -> Unit,
     val toggleFavorite: (LiveChannel) -> Unit,
+    /** Panneau des catégories (touche gauche) : change la liste affichée. */
+    val selectCategory: (String?) -> Unit = {},
 )
 
-/** Fenêtre affichée : 2 h 30 à partir de la demi-heure en cours. */
-private const val WINDOW_S = 150 * 60L
-private const val SLOT_S = 30 * 60L
+internal const val SLOT_S = 30 * 60L
 private val NUMBER_COLUMN = 34.dp
-private val CHANNEL_COLUMN = 252.dp
+
+/** Dimensions de la grille : largeur de la colonne des chaînes et durée affichée. */
+@Immutable
+internal class GuideMetrics(val channelColumn: Dp, val windowS: Long) {
+    companion object {
+        /** Guide plein écran : 2 h 30 à partir de la demi-heure en cours. */
+        val FULL = GuideMetrics(252.dp, 150 * 60L)
+
+        /** Écran principal (catégories à gauche) : 2 h. */
+        val HOME = GuideMetrics(200.dp, 120 * 60L)
+    }
+}
+
+/** Début de la grille : la demi-heure en cours. */
+internal fun windowStartOf(now: Long): Long = now / SLOT_S * SLOT_S
 private val ROW_HEIGHT = 44.dp
 private val ROW_GAP = 4.dp
 private val CELL_GAP = 3.dp
@@ -88,14 +105,14 @@ private val PREVIEW_HEIGHT = 162.dp
 
 /** Ligne et programme sous le curseur (panneau d'informations du haut). */
 @Immutable
-private data class GuideFocus(val index: Int, val channel: LiveChannel, val program: Program?, val loaded: Boolean)
+internal data class GuideFocus(val index: Int, val channel: LiveChannel, val program: Program?, val loaded: Boolean)
 
 /**
  * Heure visée par le curseur du guide, partagée par les lignes : en passant d'une chaîne à
  * l'autre, on reste sur le programme diffusé à la même heure. Pas un état Compose (aucune
  * recomposition quand il bouge).
  */
-private class GuideCursor(var time: Long)
+internal class GuideCursor(var time: Long)
 
 /**
  * Guide des programmes avec mini lecteur : aperçu vidéo en haut à gauche, informations du
@@ -116,14 +133,21 @@ fun GuideScreen(
     epg: EpgRepository,
     preview: @Composable (Modifier) -> Unit,
     actions: GuideActions,
+    categoriesOpenAtStart: Boolean = false,
 ) {
+    val metrics = GuideMetrics.FULL
     val now by rememberNowSeconds()
-    val windowStart = remember(now / SLOT_S) { now / SLOT_S * SLOT_S }
+    val windowStart = remember(now / SLOT_S) { windowStartOf(now) }
     var focused by remember { mutableStateOf<GuideFocus?>(null) }
     val cursor = remember { GuideCursor(now) }
-    val initialRow = remember(state.ready) { state.playingIndex.coerceAtLeast(0) }
+    var categoriesOpen by remember { mutableStateOf(categoriesOpenAtStart) }
+    // Ligne à focaliser : la chaîne en lecture, recalculée quand la liste change (catégorie).
+    val initialRow = remember(state.ready, state.channels) { state.playingIndex.coerceAtLeast(0) }
     val initialFocus = remember { FocusRequester() }
     val list = rememberLazyListState(initialFirstVisibleItemIndex = (initialRow - 2).coerceAtLeast(0))
+    LaunchedEffect(state.channels) {
+        if (state.channels.isNotEmpty()) list.scrollToItem((initialRow - 2).coerceAtLeast(0))
+    }
 
     GlassBackground {
         Column(Modifier.fillMaxSize().overscanPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -131,43 +155,164 @@ fun GuideScreen(
                 PreviewFrame(state, preview, Modifier.fillMaxHeight().aspectRatio(16f / 9f))
                 Details({ focused }, state, now, Modifier.weight(1f).fillMaxHeight())
             }
-            when {
-                !state.ready -> Hint("Chargement…")
-                state.channels.isEmpty() -> Hint("Aucune chaîne dans cette liste.")
-                else -> Column(Modifier.fillMaxWidth().weight(1f)) {
-                    TimeRuler(windowStart, now)
-                    LaunchedEffect(Unit) {
-                        // La ligne visée n'existe qu'après la première mesure de la liste.
-                        repeat(3) {
-                            withFrameNanos { }
-                            if (runCatching { initialFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                when {
+                    !state.ready -> Hint("Chargement…")
+                    state.channels.isEmpty() -> Hint("Aucune chaîne dans cette liste. Gauche : catégories.")
+                    else -> Column(Modifier.fillMaxSize()) {
+                        TimeRuler(windowStart, now, metrics)
+                        LaunchedEffect(state.channels, categoriesOpen) {
+                            if (categoriesOpen) return@LaunchedEffect
+                            // La ligne visée n'existe qu'après la première mesure de la liste.
+                            repeat(3) {
+                                withFrameNanos { }
+                                if (runCatching { initialFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+                            }
+                        }
+                        LazyColumn(
+                            state = list,
+                            verticalArrangement = Arrangement.spacedBy(ROW_GAP),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                        ) {
+                            itemsIndexed(state.channels, contentType = { _, _ -> "row" }) { index, channel ->
+                                GuideRow(
+                                    index = index,
+                                    metrics = metrics,
+                                    channel = channel,
+                                    epg = epg,
+                                    windowStart = windowStart,
+                                    now = now,
+                                    cursor = cursor,
+                                    playing = index == state.playingIndex,
+                                    favorite = channel.key in state.favorites,
+                                    modifier = if (index == initialRow) Modifier.focusRequester(initialFocus) else Modifier,
+                                    onFocused = { focused = it },
+                                    onClick = { actions.select(index) },
+                                    onLongClick = { actions.toggleFavorite(channel) },
+                                    onLeftEdge = { categoriesOpen = true },
+                                    focusEnabled = !categoriesOpen,
+                                )
+                            }
                         }
                     }
-                    LazyColumn(
-                        state = list,
-                        verticalArrangement = Arrangement.spacedBy(ROW_GAP),
-                        contentPadding = PaddingValues(vertical = 4.dp),
+                }
+                // Liste vide : la touche gauche doit quand même ouvrir les catégories.
+                if (state.ready && state.channels.isEmpty() && !categoriesOpen) {
+                    val empty = remember { FocusRequester() }
+                    LaunchedEffect(Unit) { runCatching { empty.requestFocus() } }
+                    Box(
+                        Modifier
+                            .size(1.dp)
+                            .focusRequester(empty)
+                            .onPreviewKeyEvent { e ->
+                                if (e.key == Key.DirectionLeft && e.type == KeyEventType.KeyDown) {
+                                    categoriesOpen = true
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            .focusable(),
+                    )
+                }
+            }
+        }
+        if (categoriesOpen) {
+            CategoriesPanel(
+                categories = state.categories,
+                selectedId = state.categoryId,
+                onSelect = { id ->
+                    categoriesOpen = false
+                    actions.selectCategory(id)
+                },
+                onClose = { categoriesOpen = false },
+            )
+        }
+    }
+}
+
+/**
+ * Panneau des catégories, par-dessus la gauche du guide (touche gauche, comme sur les
+ * lecteurs IPTV courants). OK : afficher la catégorie. Droite ou retour : fermer.
+ * Aplat sombre opaque, pas de flou (la vidéo continue dans le mini lecteur).
+ */
+@Composable
+private fun CategoriesPanel(
+    categories: List<CategoryItem>,
+    selectedId: String?,
+    onSelect: (String?) -> Unit,
+    onClose: () -> Unit,
+) {
+    val p = Glass.palette
+    val focus = remember { FocusRequester() }
+    val selectedIndex = remember(categories, selectedId) { categories.indexOfFirst { it.id == selectedId }.coerceAtLeast(0) }
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = (selectedIndex - 3).coerceAtLeast(0))
+    LaunchedEffect(Unit) {
+        repeat(3) {
+            withFrameNanos { }
+            if (runCatching { focus.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+    Row(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .width(340.dp)
+                .fillMaxHeight()
+                .background(Color(0xF20B0F1A))
+                .padding(start = 48.dp, end = 16.dp, top = 27.dp, bottom = 27.dp)
+                .onPreviewKeyEvent { e ->
+                    when {
+                        e.key == Key.Back -> {
+                            if (e.type == KeyEventType.KeyUp) onClose()
+                            true
+                        }
+                        e.key == Key.DirectionRight && e.type == KeyEventType.KeyDown -> {
+                            onClose()
+                            true
+                        }
+                        e.key == Key.DirectionLeft -> true
+                        else -> false
+                    }
+                },
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Catégories", style = MaterialTheme.typography.titleLarge, color = p.content, modifier = Modifier.padding(start = 10.dp))
+            LazyColumn(
+                state = list,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
+                itemsIndexed(categories, key = { _, c -> c.id ?: "@all" }) { i, c ->
+                    GlassClickable(
+                        onClick = { onSelect(c.id) },
+                        selected = c.id == selectedId,
+                        focusedScale = 1.02f,
+                        focusedGlow = false,
+                        quiet = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(GuideTags.CATEGORY)
+                            .then(if (i == selectedIndex) Modifier.focusRequester(focus) else Modifier),
                     ) {
-                        itemsIndexed(state.channels, contentType = { _, _ -> "row" }) { index, channel ->
-                            GuideRow(
-                                index = index,
-                                channel = channel,
-                                epg = epg,
-                                windowStart = windowStart,
-                                now = now,
-                                cursor = cursor,
-                                playing = index == state.playingIndex,
-                                favorite = channel.key in state.favorites,
-                                modifier = if (index == initialRow) Modifier.focusRequester(initialFocus) else Modifier,
-                                onFocused = { focused = it },
-                                onClick = { actions.select(index) },
-                                onLongClick = { actions.toggleFavorite(channel) },
+                        Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                c.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.Unspecified,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            if (c.count >= 0) {
+                                Text(c.count.toString(), style = MaterialTheme.typography.labelMedium, color = p.contentMuted)
+                            }
                         }
                     }
                 }
             }
         }
+        // Le reste reste visible, assombri.
+        Box(Modifier.weight(1f).fillMaxHeight().background(Color.Black.copy(alpha = 0.35f)))
     }
 }
 
@@ -299,7 +444,7 @@ private val dayFormat = SimpleDateFormat("EEE d MMM", Locale.FRANCE)
 private fun formatDay(seconds: Long): String = synchronized(dayFormat) { dayFormat.format(Date(seconds * 1000)) }
 
 @Composable
-private fun TimeRuler(windowStart: Long, now: Long) {
+internal fun TimeRuler(windowStart: Long, now: Long, metrics: GuideMetrics) {
     val p = Glass.palette
     val accent = p.accent.color
     Row(Modifier.fillMaxWidth().height(26.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -308,11 +453,11 @@ private fun TimeRuler(windowStart: Long, now: Long) {
             style = MaterialTheme.typography.labelLarge,
             color = accent,
             maxLines = 1,
-            modifier = Modifier.width(CHANNEL_COLUMN).padding(start = 4.dp),
+            modifier = Modifier.width(metrics.channelColumn).padding(start = 4.dp),
         )
         BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
-            val perSecond: Dp = maxWidth / WINDOW_S.toFloat()
-            val slots = (WINDOW_S / SLOT_S).toInt()
+            val perSecond: Dp = maxWidth / metrics.windowS.toFloat()
+            val slots = (metrics.windowS / SLOT_S).toInt()
             for (i in 0 until slots) {
                 Text(
                     formatTime(windowStart + i * SLOT_S),
@@ -335,9 +480,14 @@ private fun TimeRuler(windowStart: Long, now: Long) {
     Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.12f)))
 }
 
+/**
+ * Ligne du guide : une seule zone focalisable. Gauche au premier programme : [onLeftEdge]
+ * s'il est donné (panneau des catégories), sinon le focus part à gauche normalement.
+ */
 @Composable
-private fun GuideRow(
+internal fun GuideRow(
     index: Int,
+    metrics: GuideMetrics,
     channel: LiveChannel,
     epg: EpgRepository,
     windowStart: Long,
@@ -349,11 +499,13 @@ private fun GuideRow(
     onFocused: (GuideFocus) -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onLeftEdge: (() -> Unit)? = null,
+    focusEnabled: Boolean = true,
 ) {
     val p = Glass.palette
     val accent = p.accent.color
     val programs by rememberPrograms(epg, channel, EpgRepository.GRID)
-    val windowEnd = windowStart + WINDOW_S
+    val windowEnd = windowStart + metrics.windowS
     val visible = remember(programs, windowStart) {
         programs.orEmpty().filter { it.end > windowStart && it.start < windowEnd && it.end > it.start }
     }
@@ -394,13 +546,21 @@ private fun GuideRow(
             .onPreviewKeyEvent { e ->
                 when (e.key) {
                     Key.DirectionLeft, Key.DirectionRight -> {
-                        if (e.type == KeyEventType.KeyDown && visible.isNotEmpty()) {
-                            val step = if (e.key == Key.DirectionRight) 1 else -1
-                            selected = (selected + step).coerceIn(0, visible.lastIndex)
+                        if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        val step = if (e.key == Key.DirectionRight) 1 else -1
+                        val next = selected + step
+                        if (visible.isNotEmpty() && next in visible.indices) {
+                            selected = next
                             val target = visible[selected]
                             cursor.time = if (target.isOnAir(now)) now else maxOf(target.start, windowStart)
+                            true
+                        } else if (step < 0 && onLeftEdge != null) {
+                            onLeftEdge()
+                            true
+                        } else {
+                            // Bord de la grille : le focus peut partir (catégories à gauche).
+                            false
                         }
-                        true
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         if (e.type == KeyEventType.KeyDown) {
@@ -420,12 +580,21 @@ private fun GuideRow(
                     else -> false
                 }
             }
+            .focusProperties { canFocus = focusEnabled }
             .focusable(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChannelHeader(index, channel, playing, favorite, hasFocus)
+        ChannelHeader(index, channel, playing, favorite, hasFocus, metrics.channelColumn)
         BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().padding(vertical = 2.dp)) {
-            val perSecond: Dp = maxWidth / WINDOW_S.toFloat()
+            val perSecond: Dp = maxWidth / metrics.windowS.toFloat()
+            // Ligne « maintenant », sous les cases pour ne pas barrer les titres.
+            Box(
+                Modifier
+                    .offset(x = perSecond * (now - windowStart).toFloat() - 1.dp)
+                    .width(2.dp)
+                    .fillMaxHeight()
+                    .background(accent.copy(alpha = 0.85f)),
+            )
             when {
                 programs == null -> Unit // Chargement : rien, la ligne reste sobre.
                 visible.isEmpty() -> NoGuideCell(hasFocus)
@@ -444,24 +613,16 @@ private fun GuideRow(
                     )
                 }
             }
-            // Ligne « maintenant ».
-            Box(
-                Modifier
-                    .offset(x = perSecond * (now - windowStart).toFloat() - 1.dp)
-                    .width(2.dp)
-                    .fillMaxHeight()
-                    .background(accent.copy(alpha = 0.85f)),
-            )
         }
     }
 }
 
 @Composable
-private fun ChannelHeader(index: Int, channel: LiveChannel, playing: Boolean, favorite: Boolean, rowFocused: Boolean) {
+private fun ChannelHeader(index: Int, channel: LiveChannel, playing: Boolean, favorite: Boolean, rowFocused: Boolean, width: Dp) {
     val p = Glass.palette
     val accent = p.accent.color
     Row(
-        Modifier.width(CHANNEL_COLUMN).padding(end = 10.dp),
+        Modifier.width(width).padding(end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -304,7 +305,7 @@ private fun Content(
 
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         SideRail(state, actions, channelFocus)
-        Box(Modifier.width(240.dp).fillMaxHeight()) {
+        Box(Modifier.width(if (state.hasGuide) 200.dp else 240.dp).fillMaxHeight()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "Catégories",
@@ -384,6 +385,7 @@ private fun Content(
                     )
                 }
                 when {
+                    channels.isNotEmpty() && state.hasGuide -> HomeGuide(state, epg, actions, channelList, target, channelFocus, now)
                     channels.isNotEmpty() -> {
                         val requester = Modifier.focusRequester(channelFocus)
                         LazyColumn(
@@ -418,6 +420,86 @@ private fun Content(
                     else -> Hint("Aucune chaîne dans cette catégorie.")
                 }
             }
+        }
+    }
+}
+
+/**
+ * Écran principal avec guide : grille horaire des programmes à la place de la simple liste.
+ * Programme sous le curseur en tête, gauche au premier programme : retour aux catégories.
+ */
+@Composable
+private fun HomeGuide(
+    state: ChannelsUiState,
+    epg: EpgRepository,
+    actions: ChannelsActions,
+    listState: LazyListState,
+    target: Int,
+    channelFocus: FocusRequester,
+    now: Long,
+) {
+    val metrics = GuideMetrics.HOME
+    val windowStart = remember(now / SLOT_S) { windowStartOf(now) }
+    val cursor = remember { GuideCursor(now) }
+    var focused by remember { mutableStateOf<GuideFocus?>(null) }
+    Column(Modifier.fillMaxSize()) {
+        FocusedProgram({ focused }, now, Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp))
+        TimeRuler(windowStart, now, metrics)
+        LazyColumn(
+            state = listState,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
+        ) {
+            itemsIndexed(state.channels, contentType = { _, _ -> "row" }) { index, channel ->
+                GuideRow(
+                    index = index,
+                    metrics = metrics,
+                    channel = channel,
+                    epg = epg,
+                    windowStart = windowStart,
+                    now = now,
+                    cursor = cursor,
+                    playing = false,
+                    favorite = channel.key in state.favorites,
+                    modifier = if (index == target) Modifier.focusRequester(channelFocus) else Modifier,
+                    onFocused = { focused = it },
+                    onClick = { actions.play(index) },
+                    onLongClick = { actions.toggleFavorite(channel) },
+                )
+            }
+        }
+    }
+}
+
+/** Ligne d'informations du programme sous le curseur (seule à se recomposer quand il bouge). */
+@Composable
+private fun FocusedProgram(focused: () -> GuideFocus?, now: Long, modifier: Modifier) {
+    val p = Glass.palette
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        val f = focused() ?: return@Column
+        val program = f.program
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                program?.title ?: f.channel.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = p.content,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (program != null) {
+                Text(
+                    "${formatTime(program.start)} – ${formatTime(program.end)} · ${timing(program, now)}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = p.contentMuted,
+                    maxLines = 1,
+                )
+            }
+        }
+        val line = program?.description?.takeIf { it.isNotBlank() }
+            ?: if (program == null && f.loaded) "Aucune information de programme pour cette chaîne." else null
+        if (line != null) {
+            Text(line, style = MaterialTheme.typography.bodySmall, color = p.contentMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

@@ -19,14 +19,18 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.lucaspihery.apptv.core.data.core.CoreResult
+import io.github.lucaspihery.apptv.core.data.live.LiveCatalog
 import io.github.lucaspihery.apptv.core.data.live.LiveChannel
+import io.github.lucaspihery.apptv.core.data.live.VirtualCategories
 import io.github.lucaspihery.apptv.core.data.live.EpgRepository
 import io.github.lucaspihery.apptv.core.data.live.FavoritesRepository
 import io.github.lucaspihery.apptv.core.data.live.LiveRepository
 import io.github.lucaspihery.apptv.core.data.live.Program
 import io.github.lucaspihery.apptv.core.data.live.StreamQuality
 import io.github.lucaspihery.apptv.core.data.live.WatchHistoryRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,7 +58,22 @@ data class PlayerUiState(
     val favorites: Set<String> = emptySet(),
     /** Liste chargée (le guide peut s'afficher). */
     val ready: Boolean = false,
+    /** Panneau des catégories du guide (Mes chaînes, Historique, Toutes, puis les catégories). */
+    val categories: List<CategoryItem> = emptyList(),
+    val categoryId: String? = null,
 )
+
+/** Entrées du panneau des catégories, avec le nombre de chaînes. */
+internal fun categoryItems(c: LiveCatalog): List<CategoryItem> {
+    val counts = HashMap<String?, Int>()
+    for (ch in c.channels) counts[ch.categoryId] = (counts[ch.categoryId] ?: 0) + 1
+    return buildList {
+        add(CategoryItem(VirtualCategories.FAVORITES, FAVORITES_NAME, -1))
+        add(CategoryItem(VirtualCategories.HISTORY, HISTORY_NAME, -1))
+        add(CategoryItem(null, ALL, c.channels.size))
+        for (cat in c.categories) add(CategoryItem(cat.id, cat.name, counts[cat.id] ?: 0))
+    }
+}
 
 /**
  * Lecteur du direct. Arguments de navigation : `categoryId` (null = toutes) et
@@ -72,11 +91,12 @@ class PlayerViewModel @Inject constructor(
     private val history: WatchHistoryRepository,
 ) : ViewModel() {
 
-    private val categoryId: String? = savedState.get<String>(ARG_CATEGORY)?.takeIf { it.isNotEmpty() }
+    private var categoryId: String? = savedState.get<String>(ARG_CATEGORY)?.takeIf { it.isNotEmpty() }
     /** Faux quand on arrive par le guide : l'aperçu attend qu'on choisisse une chaîne. */
     val autoplay: Boolean = savedState.contains(ARG_INDEX)
     private var index: Int = savedState.get<Int>(ARG_INDEX) ?: -1
     private var channels: List<LiveChannel> = emptyList()
+    private var catalog: LiveCatalog? = null
     private var tuneJob: Job? = null
     private var epgJob: Job? = null
     private var historyJob: Job? = null
@@ -122,8 +142,10 @@ class PlayerViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             val catalog = (live.catalog() as? CoreResult.Ok)?.value
+            this@PlayerViewModel.catalog = catalog
             channels = catalog?.playlist(categoryId, favorites.favorites.first(), history.history.first()).orEmpty()
-            _state.update { it.copy(channels = channels, ready = true) }
+            val categories = catalog?.let { c -> withContext(Dispatchers.Default) { categoryItems(c) } }.orEmpty()
+            _state.update { it.copy(channels = channels, ready = true, categories = categories, categoryId = categoryId) }
             when {
                 channels.isEmpty() -> _state.update { it.copy(buffering = false, error = "Chaîne introuvable.") }
                 autoplay -> tune(index.coerceIn(0, channels.lastIndex))
@@ -142,6 +164,33 @@ class PlayerViewModel @Inject constructor(
         tune(i)
     }
 
+    /**
+     * Panneau des catégories du guide : remplace la liste de zapping. La chaîne en cours
+     * continue ; elle garde sa place si elle fait partie de la nouvelle liste.
+     */
+    fun selectCategory(id: String?) {
+        val c = catalog ?: return
+        viewModelScope.launch {
+            val list = withContext(Dispatchers.Default) {
+                c.playlist(id, favorites.favorites.first(), history.history.first())
+            }
+            categoryId = id
+            channels = list
+            val playing = _state.value.channel
+            index = if (playing == null) -1 else list.indexOfFirst { it.key == playing.key }
+            _state.update {
+                it.copy(
+                    channels = list,
+                    categoryId = id,
+                    playingIndex = index,
+                    position = index + 1,
+                    total = list.size,
+                    error = if (it.channel == null) null else it.error,
+                )
+            }
+        }
+    }
+
     fun toggleFavorite(channel: LiveChannel) {
         viewModelScope.launch { favorites.toggle(channel) }
     }
@@ -155,7 +204,10 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun zap(step: Int) {
-        if (channels.size < 2 || index !in channels.indices) return
+        if (channels.isEmpty()) return
+        // Chaîne absente de la liste choisie dans le guide : on repart du début de cette liste.
+        if (index !in channels.indices) return tune(0)
+        if (channels.size < 2) return
         tune(Math.floorMod(index + step, channels.size))
     }
 
