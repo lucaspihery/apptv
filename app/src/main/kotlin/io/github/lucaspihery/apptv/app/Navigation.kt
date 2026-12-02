@@ -1,12 +1,11 @@
 package io.github.lucaspihery.apptv.app
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
@@ -52,7 +51,7 @@ fun ApptvNavHost(viewModel: StartViewModel = hiltViewModel()) {
         }
         composable<Route.Home> {
             // Écran principal : le guide (mini lecteur, grille, catégories à gauche).
-            val activity = LocalContext.current as? Activity
+            val activity = LocalActivity.current
             PlayerRoute(
                 onExit = { activity?.finish() },
                 onSearch = { nav.navigate(Route.Search) },
