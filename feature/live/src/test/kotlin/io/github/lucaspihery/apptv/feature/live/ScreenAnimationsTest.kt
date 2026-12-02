@@ -88,7 +88,8 @@ class ScreenAnimationsTest {
             GuideScreen(
                 state = state,
                 epg = PreviewFixtures.epg,
-                preview = { m -> if (state.playingIndex >= 0) FakeVideo(state.playingIndex, m) },
+                // La chaîne en lecture continue même si elle n'est pas dans la liste affichée.
+                preview = { m -> state.channel?.let { FakeVideo(PreviewFixtures.channels.indexOf(it), m) } },
                 actions = GuideActions(
                     select = { i ->
                         if (i != state.playingIndex) {
