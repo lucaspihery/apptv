@@ -189,8 +189,11 @@ class ChannelsViewModel internal constructor(
         // Historique : la chaîne lancée remonte en tête, c'est là qu'on la retrouve au retour.
         lastPlayed[s.selectedCategoryId] = if (s.selectedCategoryId == VirtualCategories.HISTORY) 0 else index
         if (s.selectedCategoryId != SEARCH) return s.selectedCategoryId to index
-        // Recherche : on zappe ensuite dans toutes les chaînes.
+        // Recherche : on zappe ensuite dans la catégorie de la chaîne (pas de « toutes les chaînes »).
         val channel = s.channels.getOrNull(index) ?: return null to 0
+        val list = byCategory[channel.categoryId]
+        val inCategory = list?.indexOfFirst { it === channel } ?: -1
+        if (channel.categoryId != null && inCategory >= 0) return channel.categoryId to inCategory
         val inAll = catalog?.channels?.indexOfFirst { it === channel } ?: 0
         return null to inAll.coerceAtLeast(0)
     }

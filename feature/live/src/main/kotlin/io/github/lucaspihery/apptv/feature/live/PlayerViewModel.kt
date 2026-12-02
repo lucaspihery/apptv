@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.github.lucaspihery.apptv.core.data.account.AccountRepository
 import io.github.lucaspihery.apptv.core.data.core.CoreResult
 import io.github.lucaspihery.apptv.core.data.live.LiveCatalog
 import io.github.lucaspihery.apptv.core.data.live.LiveChannel
@@ -61,16 +62,17 @@ data class PlayerUiState(
     /** Panneau des catégories du guide (Mes chaînes, Historique, Toutes, puis les catégories). */
     val categories: List<CategoryItem> = emptyList(),
     val categoryId: String? = null,
+    /** Catalogue indisponible (réseau…) : message affiché à la place de la grille. */
+    val loadError: String? = null,
 )
 
-/** Entrées du panneau des catégories, avec le nombre de chaînes. */
+/** Entrées du panneau des catégories, avec le nombre de chaînes (pas de « Toutes les chaînes »). */
 internal fun categoryItems(c: LiveCatalog): List<CategoryItem> {
     val counts = HashMap<String?, Int>()
     for (ch in c.channels) counts[ch.categoryId] = (counts[ch.categoryId] ?: 0) + 1
     return buildList {
         add(CategoryItem(VirtualCategories.FAVORITES, FAVORITES_NAME, -1))
         add(CategoryItem(VirtualCategories.HISTORY, HISTORY_NAME, -1))
-        add(CategoryItem(null, ALL, c.channels.size))
         for (cat in c.categories) add(CategoryItem(cat.id, cat.name, counts[cat.id] ?: 0))
     }
 }
@@ -89,6 +91,7 @@ class PlayerViewModel @Inject constructor(
     private val favorites: FavoritesRepository,
     val epg: EpgRepository,
     private val history: WatchHistoryRepository,
+    private val accounts: AccountRepository,
 ) : ViewModel() {
 
     private var categoryId: String? = savedState.get<String>(ARG_CATEGORY)?.takeIf { it.isNotEmpty() }
@@ -97,6 +100,10 @@ class PlayerViewModel @Inject constructor(
     private var index: Int = savedState.get<Int>(ARG_INDEX) ?: -1
     private var channels: List<LiveChannel> = emptyList()
     private var catalog: LiveCatalog? = null
+    /** Chaînes par catégorie, calculé une fois (30 000 chaînes : pas de filtrage à chaque choix). */
+    private var byCategory: Map<String?, List<LiveChannel>> = emptyMap()
+    private var categoryJob: Job? = null
+    private var stopped = false
     private var tuneJob: Job? = null
     private var epgJob: Job? = null
     private var historyJob: Job? = null
@@ -140,21 +147,82 @@ class PlayerViewModel @Inject constructor(
     }
 
     init {
+        load()
         viewModelScope.launch {
-            val catalog = (live.catalog() as? CoreResult.Ok)?.value
+            favorites.favorites.collect { favs -> _state.update { it.copy(favorites = favs) } }
+        }
+    }
+
+    /** Charge le catalogue (gardé en mémoire par le dépôt) ; [refresh] le redemande au serveur. */
+    fun load(refresh: Boolean = false) {
+        _state.update { it.copy(loadError = null) }
+        viewModelScope.launch {
+            val result = live.catalog(refresh)
+            val catalog = (result as? CoreResult.Ok)?.value
+            if (catalog == null) {
+                val message = (result as? CoreResult.Err)?.error?.liveMessage() ?: "Chaînes indisponibles."
+                _state.update { it.copy(ready = true, buffering = false, loadError = "$message OK pour réessayer.") }
+                return@launch
+            }
             this@PlayerViewModel.catalog = catalog
-            channels = catalog?.playlist(categoryId, favorites.favorites.first(), history.history.first()).orEmpty()
-            val categories = catalog?.let { c -> withContext(Dispatchers.Default) { categoryItems(c) } }.orEmpty()
-            _state.update { it.copy(channels = channels, ready = true, categories = categories, categoryId = categoryId) }
+            val favs = favorites.favorites.first()
+            val hist = history.history.first()
+            val (index0, categories) = withContext(Dispatchers.Default) {
+                ChannelsViewModel.buildIndex(catalog).first to categoryItems(catalog)
+            }
+            byCategory = index0
+            // Pas de liste « toutes les chaînes » à l'écran : on ouvre « Mes chaînes », sinon la
+            // première catégorie (ou celle de la chaîne lancée depuis la recherche).
+            if (categoryId == null) {
+                categoryId = when {
+                    autoplay -> null
+                    favs.isNotEmpty() -> VirtualCategories.FAVORITES
+                    else -> catalog.categories.firstOrNull { !byCategory[it.id].isNullOrEmpty() }?.id
+                }
+            }
+            channels = playlistOf(catalog, categoryId, favs, hist)
+            _state.update {
+                it.copy(
+                    channels = channels,
+                    ready = true,
+                    categories = categories,
+                    categoryId = categoryId,
+                )
+            }
             when {
-                channels.isEmpty() -> _state.update { it.copy(buffering = false, error = "Chaîne introuvable.") }
+                channels.isEmpty() && autoplay -> _state.update { it.copy(buffering = false, error = "Chaîne introuvable.") }
                 autoplay -> tune(index.coerceIn(0, channels.lastIndex))
                 else -> _state.update { it.copy(buffering = false) }
             }
         }
-        viewModelScope.launch {
-            favorites.favorites.collect { favs -> _state.update { it.copy(favorites = favs) } }
+    }
+
+    private suspend fun playlistOf(c: LiveCatalog, id: String?, favs: Set<String>, hist: List<String>): List<LiveChannel> =
+        when (id) {
+            VirtualCategories.FAVORITES, VirtualCategories.HISTORY -> withContext(Dispatchers.Default) { c.playlist(id, favs, hist) }
+            else -> byCategory[id] ?: c.channelsOf(id)
         }
+
+    fun logout(onDone: () -> Unit) {
+        viewModelScope.launch {
+            player.stop()
+            accounts.logout()
+            onDone()
+        }
+    }
+
+    /** Écran caché (autre écran, appli en arrière-plan) : on coupe le flux (une connexion par compte chez beaucoup de fournisseurs). */
+    fun onStop() {
+        if (_state.value.channel == null) return
+        stopped = true
+        tuneJob?.cancel()
+        player.stop()
+    }
+
+    fun onStart() {
+        if (!stopped) return
+        stopped = false
+        retry()
     }
 
     /** Guide : lance la chaîne [i] dans le mini lecteur (rien si elle passe déjà). */
@@ -168,12 +236,13 @@ class PlayerViewModel @Inject constructor(
      * Panneau des catégories du guide : remplace la liste de zapping. La chaîne en cours
      * continue ; elle garde sa place si elle fait partie de la nouvelle liste.
      */
-    fun selectCategory(id: String?) {
+    fun selectCategory(id: String?) = selectCategoryThen(id) {}
+
+    private fun selectCategoryThen(id: String?, then: (List<LiveChannel>) -> Unit) {
         val c = catalog ?: return
-        viewModelScope.launch {
-            val list = withContext(Dispatchers.Default) {
-                c.playlist(id, favorites.favorites.first(), history.history.first())
-            }
+        categoryJob?.cancel()
+        categoryJob = viewModelScope.launch {
+            val list = playlistOf(c, id, favorites.favorites.first(), history.history.first())
             categoryId = id
             channels = list
             val playing = _state.value.channel
@@ -188,6 +257,7 @@ class PlayerViewModel @Inject constructor(
                     error = if (it.channel == null) null else it.error,
                 )
             }
+            then(list)
         }
     }
 

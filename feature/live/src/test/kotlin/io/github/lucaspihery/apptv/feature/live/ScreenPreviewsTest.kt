@@ -98,18 +98,7 @@ class ScreenPreviewsTest {
         roborazziOptions = RoborazziOptions(taskType = RoborazziTaskType.Record),
     )
 
-    @Test
-    fun liste_des_chaines() {
-        compose.setContent { ApptvTheme { ChannelsScreen(state(), epg, actions) } }
-        shoot("1-liste-des-chaines")
-    }
 
-    @Test
-    fun mes_chaines() {
-        val favs = listOf(channels[0], channels[2], channels[4])
-        compose.setContent { ApptvTheme { ChannelsScreen(state(VirtualCategories.FAVORITES, favs), epg, actions) } }
-        shoot("2-mes-chaines")
-    }
 
     @Test
     fun recherche() {
@@ -118,12 +107,6 @@ class ScreenPreviewsTest {
         shoot("3-recherche")
     }
 
-    @Test
-    fun historique() {
-        val recent = listOf(channels[3], channels[0], channels[2], channels[1])
-        compose.setContent { ApptvTheme { ChannelsScreen(state(VirtualCategories.HISTORY, recent), epg, actions) } }
-        shoot("6-historique")
-    }
 
     @Test
     fun guide_tv() {
@@ -167,11 +150,37 @@ class ScreenPreviewsTest {
                     epg,
                     { Box(it.background(Color(0xFF2A2F3A))) },
                     GuideActions({}, {}),
-                    categoriesOpenAtStart = true,
+                    panelAtStart = GuidePanel.CATEGORIES,
                 )
             }
         }
         shoot("8-guide-categories")
+    }
+
+    @Test
+    fun guide_menu() {
+        compose.setContent {
+            ApptvTheme {
+                GuideScreen(
+                    guideState(),
+                    epg,
+                    { Box(it.background(Color(0xFF2A2F3A))) },
+                    GuideActions({}, {}),
+                    panelAtStart = GuidePanel.MENU,
+                )
+            }
+        }
+        shoot("9-guide-menu")
+    }
+
+    @Test
+    fun accueil_sans_chaine_lancee() {
+        // Au lancement, avant de choisir une chaîne : pas de cadre vide, les informations à gauche.
+        val start = guideState().copy(channel = null, playingIndex = -1, quality = null, categoryId = VirtualCategories.FAVORITES)
+        compose.setContent {
+            ApptvTheme { GuideScreen(start, epg, { Box(it) }, GuideActions({}, {})) }
+        }
+        shoot("10-accueil-sans-chaine")
     }
 
     private fun guideState() = PlayerUiState(
@@ -184,7 +193,7 @@ class ScreenPreviewsTest {
         playingIndex = 1,
         favorites = setOf(channels[0].key, channels[2].key),
         ready = true,
-        categories = state().categories,
+        categories = state().categories.filter { it.id != null },
         categoryId = "c",
     )
 

@@ -1,0 +1,6 @@
+# Profil de référence (baseline profile) : le code de l'appli est compilé à l'installation,
+# au lieu d'être interprété pendant les premières minutes (65 % d'images saccadées mesurées
+# sur la TV juste après une installation, 6 % une fois compilé). Les bibliothèques
+# (Compose, Media3…) fournissent déjà leur propre profil, fusionné à la compilation release.
+HSPLio/github/lucaspihery/apptv/**;->**(**)**
+Lio/github/lucaspihery/apptv/**;

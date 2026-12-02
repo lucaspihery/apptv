@@ -1,5 +1,6 @@
 package io.github.lucaspihery.apptv.app
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -19,8 +20,11 @@ import kotlinx.serialization.Serializable
 /** Destinations typées (Navigation Compose + kotlinx.serialization). */
 sealed interface Route {
     @Serializable data object Login : Route
-    /** Liste des chaînes : écran d'arrivée une fois connecté. */
+    /** Écran d'arrivée une fois connecté : le guide avec mini lecteur. */
     @Serializable data object Home : Route
+
+    /** Recherche (liste des chaînes, ouverte sur le champ de recherche). */
+    @Serializable data object Search : Route
 
     /** Lecture : position [index] dans la liste de la catégorie [categoryId] (null = toutes). */
     @Serializable data class Player(val categoryId: String?, val index: Int) : Route
@@ -46,20 +50,33 @@ fun ApptvNavHost(viewModel: StartViewModel = hiltViewModel()) {
             })
         }
         composable<Route.Home> {
+            // Écran principal : le guide (mini lecteur, grille, catégories à gauche).
+            val activity = LocalActivity.current
+            PlayerRoute(
+                onExit = { activity?.finish() },
+                onSearch = { nav.navigate(Route.Search) },
+                onLoggedOut = { nav.navigate(Route.Login) { popUpTo<Route.Home> { inclusive = true } } },
+            )
+        }
+        composable<Route.Search> {
             ChannelsRoute(
                 onPlay = { categoryId, index -> nav.navigate(Route.Player(categoryId, index)) },
-                onOpenGuide = { categoryId -> nav.navigate(Route.Guide(categoryId)) },
+                onOpenGuide = { nav.popBackStack() },
                 onLoggedOut = {
                     nav.navigate(Route.Login) { popUpTo<Route.Home> { inclusive = true } }
                 },
+                startInSearch = true,
             )
         }
         composable<Route.Guide> {
-            // Même écran que le lecteur, ouvert sur le guide : OK lance l'aperçu dans le mini lecteur.
-            PlayerRoute(onExit = { nav.popBackStack() })
+            PlayerRoute(onExit = { nav.popBackStack() }, onSearch = { nav.navigate(Route.Search) })
         }
         composable<Route.Player> {
-            PlayerRoute(onExit = { nav.popBackStack() })
+            PlayerRoute(
+                onExit = { nav.popBackStack() },
+                onSearch = { nav.navigate(Route.Search) },
+                onLoggedOut = { nav.navigate(Route.Login) { popUpTo<Route.Home> { inclusive = true } } },
+            )
         }
     }
 }

@@ -3,6 +3,7 @@ package io.github.lucaspihery.apptv.feature.live
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,9 +93,18 @@ fun ChannelsRoute(
     onPlay: (categoryId: String?, index: Int) -> Unit,
     onOpenGuide: (categoryId: String?) -> Unit,
     onLoggedOut: () -> Unit,
+    /** Ouvert depuis le bouton Recherche de l'écran principal. */
+    startInSearch: Boolean = false,
     viewModel: ChannelsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var searchOpened by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.loading) {
+        if (startInSearch && !searchOpened && !state.loading && state.error == null) {
+            searchOpened = true
+            viewModel.selectCategory(SEARCH)
+        }
+    }
     ChannelsScreen(
         state = state,
         epg = viewModel.epg,
@@ -130,7 +141,7 @@ class ChannelsActions(
 )
 
 /** Panneau ouvert depuis les boutons en haut à droite. */
-private enum class Sheet { NONE, ACCOUNT, SETTINGS }
+internal enum class Sheet { NONE, ACCOUNT, SETTINGS }
 
 /**
  * Menu principal : nom de l'appli en haut à gauche, Recherche / Paramètres / Compte en haut
@@ -171,7 +182,7 @@ fun ChannelsScreen(state: ChannelsUiState, epg: EpgRepository, actions: Channels
 }
 
 @Composable
-private fun TopBar(
+internal fun TopBar(
     searchSelected: Boolean,
     sheet: Sheet,
     onSearch: () -> Unit,
@@ -205,7 +216,7 @@ private fun TopBar(
 
 /** Bouton rond à icône (barre du haut et rail latéral). */
 @Composable
-private fun RoundIconButton(
+internal fun RoundIconButton(
     icon: ImageVector,
     label: String,
     selected: Boolean,
@@ -304,6 +315,9 @@ private fun Content(
     }
 
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        // Recherche (seul usage de cet écran depuis que le guide est l'écran principal) :
+        // ni rail ni catégories, juste la barre du haut, le champ et les résultats.
+        if (categoryId != SEARCH) {
         SideRail(state, actions, channelFocus)
         Box(Modifier.width(if (state.hasGuide) 200.dp else 240.dp).fillMaxHeight()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -339,6 +353,7 @@ private fun Content(
                 .padding(vertical = 8.dp)
                 .background(Color.White.copy(alpha = 0.10f)),
         )
+        }
         Box(Modifier.weight(1f).fillMaxHeight()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -385,11 +400,13 @@ private fun Content(
                     )
                 }
                 when {
-                    channels.isNotEmpty() && state.hasGuide -> HomeGuide(state, epg, actions, channelList, target, channelFocus, now)
+                    // Recherche : simple liste ; partout ailleurs, la grille des programmes.
+                    channels.isNotEmpty() && state.hasGuide && categoryId != SEARCH -> HomeGuide(state, epg, actions, channelList, target, channelFocus, now)
                     channels.isNotEmpty() -> {
                         val requester = Modifier.focusRequester(channelFocus)
                         LazyColumn(
                             state = channelList,
+                            modifier = Modifier.throttleKeyRepeat(),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             contentPadding = PaddingValues(vertical = 4.dp, horizontal = 6.dp),
                         ) {
@@ -442,18 +459,23 @@ private fun HomeGuide(
     val windowStart = remember(now / SLOT_S) { windowStartOf(now) }
     val cursor = remember { GuideCursor(now) }
     var focused by remember { mutableStateOf<GuideFocus?>(null) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // Échelle calculée une fois pour toute la grille (pas une mesure par ligne).
+    val perSecond = metrics.perSecond(maxWidth)
     Column(Modifier.fillMaxSize()) {
         FocusedProgram({ focused }, now, Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp))
-        TimeRuler(windowStart, now, metrics)
+        TimeRuler(windowStart, now, metrics, perSecond)
         LazyColumn(
             state = listState,
             verticalArrangement = Arrangement.spacedBy(4.dp),
             contentPadding = PaddingValues(vertical = 4.dp),
+            modifier = Modifier.throttleKeyRepeat(),
         ) {
             itemsIndexed(state.channels, contentType = { _, _ -> "row" }) { index, channel ->
                 GuideRow(
                     index = index,
                     metrics = metrics,
+                    perSecond = perSecond,
                     channel = channel,
                     epg = epg,
                     windowStart = windowStart,
@@ -468,6 +490,7 @@ private fun HomeGuide(
                 )
             }
         }
+    }
     }
 }
 
@@ -506,7 +529,7 @@ private fun FocusedProgram(focused: () -> GuideFocus?, now: Long, modifier: Modi
 
 /** Panneau « Compte » ou « Paramètres ». Retour le ferme. */
 @Composable
-private fun SheetPanel(sheet: Sheet, onLogout: () -> Unit, close: () -> Unit) {
+internal fun SheetPanel(sheet: Sheet, onLogout: () -> Unit, close: () -> Unit) {
     val p = Glass.palette
     val focus = remember { FocusRequester() }
     LaunchedEffect(sheet) { runCatching { focus.requestFocus() } }
