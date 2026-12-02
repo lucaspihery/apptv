@@ -1,6 +1,47 @@
 package io.github.lucaspihery.apptv.feature.live
 
+import io.github.lucaspihery.apptv.core.designsystem.theme.GlassShapes
+import io.github.lucaspihery.apptv.core.designsystem.glass.GlassPanel
+import io.github.lucaspihery.apptv.core.designsystem.component.GlassButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.gestures.animateScrollBy
+import io.github.lucaspihery.apptv.core.designsystem.theme.GlassEffects
+import io.github.lucaspihery.apptv.core.designsystem.component.Splash
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import kotlinx.coroutines.launch
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.clipToBounds
@@ -92,7 +133,22 @@ class GuideActions(
     val logout: () -> Unit = {},
     /** Catalogue indisponible : OK pour le redemander. */
     val reload: () -> Unit = {},
+    /** « Mes chaînes » : déplace la chaîne d'un cran, renvoie sa nouvelle position. */
+    val moveFavorite: (index: Int, delta: Int) -> Int = { i, _ -> i },
+    /** Appui long sur une catégorie : la masquer ou la réafficher. */
+    val toggleHidden: (CategoryItem) -> Unit = {},
+    /** Afficher (grisées) ou non les catégories masquées dans le panneau. */
+    val toggleShowHidden: () -> Unit = {},
 )
+
+/** Fenêtre ouverte au-dessus du guide (à la place de la grille). */
+private sealed interface GuideOverlay {
+    /** Appui long dans « Mes chaînes » : déplacer ou retirer. */
+    data class ChannelMenu(val index: Int, val channel: LiveChannel) : GuideOverlay
+
+    /** OK sur un programme à venir : sa fiche. */
+    data class ProgramInfo(val index: Int, val channel: LiveChannel, val program: Program) : GuideOverlay
+}
 
 internal const val SLOT_S = 30 * 60L
 private val NUMBER_COLUMN = 34.dp
@@ -142,6 +198,29 @@ private val MENU_WIDTH = 200.dp
 private val CATEGORIES_WIDTH = 270.dp
 private const val PANEL_ANIM_MS = 220
 private const val CATEGORY_SETTLE_MS = 300L
+private const val DETAILS_FADE_MS = 160
+private const val DETAILS_FADE_FROM = 0.3f
+
+/** Glissement du curseur d'un programme à l'autre (gauche / droite). */
+private const val CURSOR_GLIDE_MS = 140
+
+/** Apparition des programmes arrivés du serveur après l'affichage de la ligne. */
+private const val PROGRAMS_FADE_MS = 160
+
+/** Défilement à focus fixe : la ligne focalisée se place à cette hauteur de la grille (0 = haut). */
+private const val FOCUS_PIVOT = 0.3f
+
+private const val TOAST_MS = 1_800L
+private const val OVERLAY_SLIDE_MS = 200
+private val OVERLAY_SLIDE_DISTANCE = 64.dp
+private const val TOAST_ANIM_MS = 180
+
+/** Aperçu en chargement : le logo n'apparaît que si le chargement dure (pas de clignotement). */
+internal const val TUNING_FADE_MS = 160
+internal const val TUNING_DELAY_MS = 150
+
+private const val ROW_GLOW_MS = 140
+private const val LOGO_FOCUS_SCALE = 1.1f
 
 /**
  * Écran principal : le guide des programmes, avec le nom de l'appli en haut à gauche et les
@@ -167,6 +246,13 @@ fun GuideScreen(
     preview: @Composable (Modifier) -> Unit,
     actions: GuideActions,
     panelAtStart: Int = GuidePanel.NONE,
+    /**
+     * Position de la grille. Gardée par l'appelant pour la retrouver telle quelle en revenant
+     * du plein écran (le guide quitte alors la composition).
+     */
+    list: LazyListState = rememberLazyListState(initialFirstVisibleItemIndex = (state.playingIndex - 2).coerceAtLeast(0)),
+    /** Position du mini lecteur à l'écran (pixels de la fenêtre), pour l'agrandir vers le plein écran. */
+    onPreviewBounds: (Rect) -> Unit = {},
 ) {
     val metrics = GuideMetrics.FULL
     val now by rememberNowSeconds()
@@ -176,21 +262,44 @@ fun GuideScreen(
     var panel by remember { mutableIntStateOf(panelAtStart) }
     var sheet by remember { mutableStateOf(Sheet.NONE) }
     // Ligne qui reprend le focus : la chaîne en lecture, ou celle d'où l'on a ouvert les panneaux.
-    var focusRow by remember(state.ready, state.channels) { mutableIntStateOf(state.playingIndex.coerceAtLeast(0)) }
+    // Suit le focus (une mise à jour du catalogue ne le renvoie pas ailleurs) ; remis sur la chaîne
+    // en lecture quand on change de liste.
+    var focusRow by remember(state.ready, state.categoryId) { mutableIntStateOf(state.playingIndex.coerceAtLeast(0)) }
+    var overlay by remember { mutableStateOf<GuideOverlay?>(null) }
+    // « Mes chaînes » : clé de la chaîne en cours de déplacement.
+    var moving by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val rowFocus = remember { FocusRequester() }
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = (focusRow - 2).coerceAtLeast(0))
+    // Clés stables : au changement de liste (catégorie, favori retiré), chaque ligne garde son état.
+    val rowKeys = remember(state.channels) { uniqueKeys(state.channels) }
     LaunchedEffect(state.channels) {
         if (state.channels.isNotEmpty() && focusRow !in list.layoutInfo.visibleItemsInfo.map { it.index }) {
             list.scrollToItem((focusRow - 2).coerceAtLeast(0))
         }
     }
-    LaunchedEffect(panel, sheet, state.channels) {
-        if (panel != GuidePanel.NONE || sheet != Sheet.NONE) return@LaunchedEffect
+    LaunchedEffect(panel, sheet, overlay, state.channels) {
+        if (panel != GuidePanel.NONE || sheet != Sheet.NONE || overlay != null) return@LaunchedEffect
         // La ligne visée n'existe qu'après la première mesure de la liste.
         repeat(3) {
             withFrameNanos { }
             if (runCatching { rowFocus.requestFocus() }.isSuccess) return@LaunchedEffect
         }
+    }
+    // Message discret après un appui long (« Ajouté à Mes chaînes »).
+    var toastText by remember { mutableStateOf("") }
+    var toastVisible by remember { mutableStateOf(false) }
+    var toastTick by remember { mutableIntStateOf(0) }
+    var toastStar by remember { mutableStateOf(false) }
+    fun notify(text: String, star: Boolean = false) {
+        toastText = text
+        toastStar = star
+        toastTick++
+    }
+    LaunchedEffect(toastTick) {
+        if (toastTick == 0) return@LaunchedEffect
+        toastVisible = true
+        delay(TOAST_MS)
+        toastVisible = false
     }
     val shift by animateDpAsState(
         targetValue = when (panel) {
@@ -203,6 +312,11 @@ fun GuideScreen(
     )
 
     GlassBackground {
+        if (!state.ready) {
+            // Catalogue en cours de chargement : écran de démarrage plutôt qu'une grille vide.
+            Splash()
+            return@GlassBackground
+        }
         Column(Modifier.fillMaxSize().overscanPadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             TopBar(
                 searchSelected = false,
@@ -212,14 +326,35 @@ fun GuideScreen(
                 onAccount = { sheet = if (sheet == Sheet.ACCOUNT) Sheet.NONE else Sheet.ACCOUNT },
             )
             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
+                val shownOverlay = overlay
                 if (sheet != Sheet.NONE) {
                     SheetPanel(sheet, actions.logout, close = { sheet = Sheet.NONE })
+                } else if (shownOverlay != null) {
+                    OverlayPanel(
+                        overlay = shownOverlay,
+                        now = now,
+                        close = { overlay = null },
+                        watch = { i ->
+                            overlay = null
+                            actions.select(i)
+                        },
+                        startMove = { channel ->
+                            overlay = null
+                            moving = channel.key
+                        },
+                        remove = { channel ->
+                            overlay = null
+                            actions.toggleFavorite(channel)
+                            notify("Retiré de Mes chaînes", star = true)
+                        },
+                    )
                 } else {
                     SidePanels(
                         state = state,
                         panel = panel,
                         setPanel = { panel = it },
                         actions = actions,
+                        notify = { notify(it) },
                         modifier = Modifier
                             .offset { IntOffset((shift - CATEGORIES_WIDTH - MENU_WIDTH).roundToPx(), 0) }
                             .width(CATEGORIES_WIDTH + MENU_WIDTH)
@@ -234,29 +369,79 @@ fun GuideScreen(
                         Row(Modifier.fillMaxWidth().height(PREVIEW_HEIGHT), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                             // Pas encore de chaîne lancée : pas de cadre vide, les informations prennent la place.
                             if (state.channel != null) {
-                                PreviewFrame(state, preview, Modifier.fillMaxHeight().aspectRatio(16f / 9f))
+                                PreviewFrame(
+                                    state,
+                                    preview,
+                                    Modifier
+                                        .fillMaxHeight()
+                                        .aspectRatio(16f / 9f)
+                                        .onGloballyPositioned { onPreviewBounds(it.boundsInRoot()) },
+                                )
                             }
                             Details({ focused }, state, now, Modifier.weight(1f).fillMaxHeight())
                         }
                         Box(Modifier.fillMaxWidth().weight(1f)) {
                             when {
-                                !state.ready -> Hint("Chargement…")
-                                state.loadError != null -> EmptyList(state.loadError, onOk = actions.reload) { panel = GuidePanel.CATEGORIES }
-                                state.channels.isEmpty() -> EmptyList("Aucune chaîne dans cette liste. Gauche : catégories.", onOk = {}) {
-                                    panel = GuidePanel.CATEGORIES
+                                state.loadError != null -> EmptyList(
+                                    icon = AppIcons.Warning,
+                                    title = "Chaînes indisponibles",
+                                    text = state.loadError,
+                                    onOk = actions.reload,
+                                ) { panel = GuidePanel.CATEGORIES }
+                                state.channels.isEmpty() -> {
+                                    val (icon, title, text) = emptyMessage(state.categoryId)
+                                    EmptyList(icon, title, text, onOk = {}) { panel = GuidePanel.CATEGORIES }
                                 }
-                                else -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                                else -> BoxWithConstraints(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .onPreviewKeyEvent { e ->
+                                            val key = moving ?: return@onPreviewKeyEvent false
+                                            when (e.key) {
+                                                Key.DirectionUp, Key.DirectionDown -> {
+                                                    if (e.type == KeyEventType.KeyDown) {
+                                                        val from = state.channels.indexOfFirst { it.key == key }
+                                                        if (from >= 0) {
+                                                            val delta = if (e.key == Key.DirectionUp) -1 else 1
+                                                            val to = actions.moveFavorite(from, delta)
+                                                            if (to != from) {
+                                                                focusRow = to
+                                                                scope.launch { list.keepVisible(to, delta) }
+                                                            }
+                                                        }
+                                                    }
+                                                    true
+                                                }
+                                                Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Back -> {
+                                                    if (e.type == KeyEventType.KeyUp) {
+                                                        moving = null
+                                                        notify("Ordre de Mes chaînes enregistré")
+                                                    }
+                                                    true
+                                                }
+                                                Key.DirectionLeft, Key.DirectionRight -> true
+                                                else -> false
+                                            }
+                                        },
+                                ) {
                                     // Échelle calculée une fois pour toute la grille (pas une mesure par ligne).
                                     val perSecond = metrics.perSecond(maxWidth)
                                     Column(Modifier.fillMaxSize()) {
                                         TimeRuler(windowStart, now, metrics, perSecond)
+                                        FixedFocusScroll {
                                         LazyColumn(
                                             state = list,
                                             verticalArrangement = Arrangement.spacedBy(ROW_GAP),
                                             contentPadding = PaddingValues(vertical = 4.dp),
-                                            modifier = Modifier.throttleKeyRepeat(),
+                                            modifier = Modifier
+                                                .throttleKeyRepeat()
+                                                .fadingEdges(list, enabled = Glass.effects != GlassEffects.REDUCED),
                                         ) {
-                                            itemsIndexed(state.channels, contentType = { _, _ -> "row" }) { index, channel ->
+                                            itemsIndexed(
+                                                state.channels,
+                                                key = { i, _ -> rowKeys[i] },
+                                                contentType = { _, _ -> "row" },
+                                            ) { index, channel ->
                                                 GuideRow(
                                                     index = index,
                                                     metrics = metrics,
@@ -269,9 +454,24 @@ fun GuideScreen(
                                                     playing = index == state.playingIndex,
                                                     favorite = channel.key in state.favorites,
                                                     modifier = if (index == focusRow) Modifier.focusRequester(rowFocus) else Modifier,
-                                                    onFocused = { focused = it },
+                                                    onFocused = {
+                                                        focused = it
+                                                        focusRow = it.index
+                                                    },
+                                                    moving = channel.key == moving,
+                                                    onFutureProgram = { program ->
+                                                        overlay = GuideOverlay.ProgramInfo(index, channel, program)
+                                                    },
                                                     onClick = { actions.select(index) },
-                                                    onLongClick = { actions.toggleFavorite(channel) },
+                                                    onLongClick = {
+                                                        if (state.categoryId == VirtualCategories.FAVORITES) {
+                                                            overlay = GuideOverlay.ChannelMenu(index, channel)
+                                                        } else {
+                                                            val adding = channel.key !in state.favorites
+                                                            actions.toggleFavorite(channel)
+                                                            notify(if (adding) "Ajouté à Mes chaînes" else "Retiré de Mes chaînes", star = true)
+                                                        }
+                                                    },
                                                     onLeftEdge = {
                                                         focusRow = index
                                                         panel = GuidePanel.CATEGORIES
@@ -279,6 +479,7 @@ fun GuideScreen(
                                                     focusEnabled = panel == GuidePanel.NONE,
                                                 )
                                             }
+                                        }
                                         }
                                     }
                                 }
@@ -288,12 +489,195 @@ fun GuideScreen(
                 }
             }
         }
+        AnimatedVisibility(
+            visible = toastVisible || moving != null,
+            enter = fadeIn(tween(TOAST_ANIM_MS)) + slideInVertically(tween(TOAST_ANIM_MS)) { it / 2 },
+            exit = fadeOut(tween(TOAST_ANIM_MS)),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
+        ) {
+            if (moving != null) Toast("Haut / bas : déplacer · OK : terminer", star = false) else Toast(toastText, toastStar)
+        }
     }
 }
 
+/** Petit message en bas de l'écran : aplat sombre, sans ombre ni flou. */
+@Composable
+private fun Toast(text: String, star: Boolean) {
+    val p = Glass.palette
+    val shape = RoundedCornerShape(50)
+    Row(
+        Modifier
+            .clip(shape)
+            .background(Color.Black.copy(alpha = 0.72f))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (star) Icon(AppIcons.Favorites, contentDescription = null, tint = p.accent.color, modifier = Modifier.size(18.dp))
+        Text(text, style = MaterialTheme.typography.labelLarge, color = Color.White)
+    }
+}
+
+/**
+ * Fenêtre au-dessus du guide, à droite (comme Paramètres) : menu d'une chaîne de « Mes
+ * chaînes » ou fiche d'un programme. Elle glisse depuis la droite ; retour la ferme.
+ */
+@Composable
+private fun OverlayPanel(
+    overlay: GuideOverlay,
+    now: Long,
+    close: () -> Unit,
+    watch: (index: Int) -> Unit,
+    startMove: (LiveChannel) -> Unit,
+    remove: (LiveChannel) -> Unit,
+) {
+    val p = Glass.palette
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(overlay) {
+        repeat(3) {
+            withFrameNanos { }
+            if (runCatching { focus.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+    val slide = remember { Animatable(1f) }
+    LaunchedEffect(Unit) { slide.animateTo(0f, tween(OVERLAY_SLIDE_MS, easing = FastOutSlowInEasing)) }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                translationX = slide.value * OVERLAY_SLIDE_DISTANCE.toPx()
+                alpha = 1f - slide.value
+            }
+            .onPreviewKeyEvent {
+                if (it.key != Key.Back) return@onPreviewKeyEvent false
+                if (it.type == KeyEventType.KeyUp) close()
+                true
+            },
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        GlassPanel(Modifier.width(560.dp), shape = GlassShapes.card, contentPadding = 24.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                when (overlay) {
+                    is GuideOverlay.ChannelMenu -> {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            ChannelLogo(overlay.channel, 64.dp, 40.dp)
+                            Text(overlay.channel.name, style = MaterialTheme.typography.headlineMedium, color = p.content, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(
+                            "Déplacer : haut et bas changent sa place dans Mes chaînes.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = p.contentMuted,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GlassButton(text = "Déplacer", onClick = { startMove(overlay.channel) }, modifier = Modifier.focusRequester(focus))
+                            GlassButton(text = "Retirer de Mes chaînes", onClick = { remove(overlay.channel) })
+                            GlassButton(text = "Annuler", onClick = close)
+                        }
+                    }
+                    is GuideOverlay.ProgramInfo -> {
+                        val program = overlay.program
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ChannelLogo(overlay.channel, 56.dp, 34.dp)
+                            Text(overlay.channel.name, style = MaterialTheme.typography.titleMedium, color = p.contentMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(program.title, style = MaterialTheme.typography.headlineMedium, color = p.content, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "${formatDay(program.start)} · ${formatTime(program.start)} – ${formatTime(program.end)} · ${durationLabel(program.end - program.start)} · ${timing(program, now)}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = p.accent.color,
+                        )
+                        Text(
+                            program.description?.takeIf { it.isNotBlank() } ?: "Pas de description pour ce programme.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = p.content.copy(alpha = 0.85f),
+                            maxLines = 10,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
+                            GlassButton(text = "Regarder la chaîne", onClick = { watch(overlay.index) }, modifier = Modifier.focusRequester(focus))
+                            GlassButton(text = "Fermer", onClick = close)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** « 1 h 45 » ou « 50 min ». */
+private fun durationLabel(seconds: Long): String {
+    val m = (seconds / 60).coerceAtLeast(1)
+    return if (m < 60) "$m min" else "${m / 60} h ${(m % 60).toString().padStart(2, '0')}"
+}
+
+/**
+ * Déplacement dans « Mes chaînes » : la ligne déplacée reste visible (la liste suit d'une
+ * ligne quand elle approche d'un bord).
+ */
+private suspend fun LazyListState.keepVisible(index: Int, delta: Int) {
+    val info = layoutInfo
+    val visible = info.visibleItemsInfo
+    if (visible.isEmpty()) return
+    val first = visible.first().index
+    val last = visible.last().index
+    if (index in (first + 2)..(last - 2)) return
+    val step = visible.first().size + info.mainAxisItemSpacing
+    animateScrollBy(delta * step.toFloat())
+}
+
+/** Icône, titre et explication d'une liste vide, selon la catégorie. */
+private fun emptyMessage(categoryId: String?): Triple<ImageVector, String, String> = when (categoryId) {
+    VirtualCategories.FAVORITES -> Triple(
+        AppIcons.Favorites,
+        "Mes chaînes est vide",
+        "Appui long sur OK sur une chaîne pour l'ajouter ici. Gauche : catégories.",
+    )
+    VirtualCategories.HISTORY -> Triple(
+        AppIcons.History,
+        "Aucune chaîne regardée",
+        "Les chaînes regardées plus de quelques secondes apparaîtront ici. Gauche : catégories.",
+    )
+    else -> Triple(AppIcons.Live, "Aucune chaîne dans cette catégorie", "Gauche : catégories.")
+}
+
+/**
+ * Fondu des bords de la grille : les lignes s'effacent en haut et en bas au lieu d'être
+ * coupées net (seulement du côté où la liste peut encore défiler). Un seul calque pour la
+ * liste, masqué par deux dégradés ; rien en effets réduits.
+ */
+private fun Modifier.fadingEdges(list: LazyListState, enabled: Boolean, top: Dp = 20.dp, bottom: Dp = 36.dp): Modifier =
+    if (!enabled) {
+        this
+    } else {
+        this
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val t = if (list.canScrollBackward) top.toPx() else 0f
+                val b = if (list.canScrollForward) bottom.toPx() else 0f
+                if (t > 0f) {
+                    drawRect(
+                        Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, startY = 0f, endY = t),
+                        size = Size(size.width, t),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+                if (b > 0f) {
+                    val y = size.height - b
+                    drawRect(
+                        Brush.verticalGradient(0f to Color.Black, 1f to Color.Transparent, startY = y, endY = size.height),
+                        topLeft = Offset(0f, y),
+                        size = Size(size.width, b),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+            }
+    }
+
 /** Liste vide : rien à focaliser, mais gauche doit quand même ouvrir les catégories. */
 @Composable
-private fun EmptyList(text: String, onOk: () -> Unit, openCategories: () -> Unit) {
+private fun EmptyList(icon: ImageVector, title: String, text: String, onOk: () -> Unit, openCategories: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Box(
@@ -314,9 +698,21 @@ private fun EmptyList(text: String, onOk: () -> Unit, openCategories: () -> Unit
                     else -> false
                 }
             }
-            .focusable(),
+            .focusable()
+            .padding(top = 32.dp),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        Hint(text)
+        val p = Glass.palette
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                Modifier.size(64.dp).clip(CircleShape).background(p.accent.color.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = p.accent.color, modifier = Modifier.size(30.dp))
+            }
+            Text(title, style = MaterialTheme.typography.titleLarge, color = p.content)
+            Text(text, style = MaterialTheme.typography.bodyLarge, color = p.contentMuted)
+        }
     }
 }
 
@@ -331,6 +727,7 @@ private fun SidePanels(
     panel: Int,
     setPanel: (Int) -> Unit,
     actions: GuideActions,
+    notify: (String) -> Unit,
     modifier: Modifier,
 ) {
     val p = Glass.palette
@@ -419,10 +816,20 @@ private fun SidePanels(
                 modifier = Modifier.throttleKeyRepeat(),
             ) {
                 itemsIndexed(categories, key = { _, c -> c.id ?: "@all" }) { i, c ->
+                    val canHide = c.id != null && c.id != VirtualCategories.FAVORITES && c.id != VirtualCategories.HISTORY
                     GlassClickable(
                         onClick = {
                             if (c.id != state.categoryId) actions.selectCategory(c.id)
                             setPanel(GuidePanel.NONE)
+                        },
+                        // Appui long : masquer la catégorie (ou la réafficher si elle l'est).
+                        onLongClick = if (canHide) {
+                            {
+                                actions.toggleHidden(c)
+                                notify(if (c.hidden) "« ${c.name} » réaffichée" else "« ${c.name} » masquée. Appui long pour annuler.")
+                            }
+                        } else {
+                            null
                         },
                         selected = c.id == state.categoryId,
                         focusedScale = 1.02f,
@@ -442,11 +849,35 @@ private fun SidePanels(
                                 color = Color.Unspecified,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).graphicsLayer { alpha = if (c.hidden) 0.45f else 1f },
                             )
-                            if (c.count >= 0) {
+                            if (c.hidden) {
+                                Text("masquée", style = MaterialTheme.typography.labelMedium, color = p.contentMuted)
+                            } else if (c.count >= 0) {
                                 Text(c.count.toString(), style = MaterialTheme.typography.labelMedium, color = p.contentMuted)
                             }
+                        }
+                    }
+                }
+                if (state.hiddenCount > 0) {
+                    item(key = "@masquees") {
+                        GlassClickable(
+                            onClick = actions.toggleShowHidden,
+                            focusedScale = 1.02f,
+                            focusedGlow = false,
+                            quiet = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .focusProperties { canFocus = panel == GuidePanel.CATEGORIES },
+                        ) {
+                            Text(
+                                if (state.showHidden) "Cacher les catégories masquées" else "Voir les catégories masquées (${state.hiddenCount})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.contentMuted,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            )
                         }
                     }
                 }
@@ -483,11 +914,6 @@ private fun MenuItem(
     }
 }
 
-@Composable
-private fun Hint(text: String) {
-    Text(text, style = MaterialTheme.typography.bodyLarge, color = Glass.palette.contentMuted, modifier = Modifier.padding(8.dp))
-}
-
 /** Cadre du mini lecteur. Fond noir sous l'image (TextureView), jamais de flou. */
 @Composable
 private fun PreviewFrame(state: PlayerUiState, preview: @Composable (Modifier) -> Unit, modifier: Modifier) {
@@ -500,10 +926,17 @@ private fun PreviewFrame(state: PlayerUiState, preview: @Composable (Modifier) -
         contentAlignment = Alignment.Center,
     ) {
         preview(Modifier.fillMaxSize())
+        val channel = state.channel
+        AnimatedVisibility(
+            visible = channel != null && state.buffering && state.error == null,
+            enter = fadeIn(tween(TUNING_FADE_MS, delayMillis = TUNING_DELAY_MS)),
+            exit = fadeOut(tween(TUNING_FADE_MS)),
+        ) {
+            if (channel != null) TuningOverlay(channel, compact = true, Modifier.fillMaxSize())
+        }
         val message = when {
-            state.channel == null -> "OK sur une chaîne pour l'aperçu"
+            channel == null -> "OK sur une chaîne pour l'aperçu"
             state.error != null -> state.error
-            state.buffering -> "Chargement…"
             else -> null
         }
         if (message != null) {
@@ -522,7 +955,16 @@ private fun PreviewFrame(state: PlayerUiState, preview: @Composable (Modifier) -
 private fun Details(focused: () -> GuideFocus?, state: PlayerUiState, now: Long, modifier: Modifier) {
     val p = Glass.palette
     val f = focused()
-    Column(modifier.padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    // Changement de programme : le texte réapparaît en fondu (couche seule, pas de recomposition).
+    val fade = remember { Animatable(1f) }
+    LaunchedEffect(f?.channel?.key, f?.program) {
+        fade.snapTo(DETAILS_FADE_FROM)
+        fade.animateTo(1f, tween(DETAILS_FADE_MS))
+    }
+    Column(
+        modifier.padding(top = 2.dp).graphicsLayer { alpha = fade.value },
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         if (f == null) return@Column
         val program = f.program
         Row(verticalAlignment = Alignment.Top) {
@@ -583,7 +1025,7 @@ private fun Details(focused: () -> GuideFocus?, state: PlayerUiState, now: Long,
             )
             val isPlaying = f.index >= 0 && f.index == state.playingIndex
             if (isPlaying) {
-                QualityBadges(state.quality ?: remember(f.channel.name) { StreamQuality.fromName(f.channel.name) })
+                QualityBadges(state.quality ?: remember(f.channel.name) { StreamQuality.fromName(f.channel.name) }, animate = true)
             }
             Spacer(Modifier.weight(1f))
             Text(
@@ -670,20 +1112,30 @@ internal fun GuideRow(
     onLongClick: () -> Unit,
     onLeftEdge: (() -> Unit)? = null,
     focusEnabled: Boolean = true,
+    /** En cours de déplacement (« Mes chaînes ») : cadre d'accent. */
+    moving: Boolean = false,
+    /** OK sur un programme à venir : sa fiche (sinon OK lance la chaîne). */
+    onFutureProgram: ((Program) -> Unit)? = null,
 ) {
-    val p = Glass.palette
-    val accent = p.accent.color
+    val accent = Glass.palette.accent.color
     val programs by rememberPrograms(epg, channel, EpgRepository.GRID)
     val windowEnd = windowStart + metrics.windowS
     val visible = remember(programs, windowStart) {
         programs.orEmpty().filter { it.end > windowStart && it.start < windowEnd && it.end > it.start }
     }
     var hasFocus by remember { mutableStateOf(false) }
+    // Halo de la ligne focalisée : apparaît en fondu, lu au dessin seulement.
+    val glow by animateFloatAsState(if (hasFocus) 1f else 0f, tween(ROW_GLOW_MS), label = "halo")
     var selected by remember { mutableIntStateOf(0) }
     // OK : on ne réagit au relâchement que si l'appui a commencé ici (l'OK qui ouvre le guide
     // depuis le plein écran ne doit pas lancer la chaîne focalisée à l'arrivée).
     var pressed by remember { mutableStateOf(false) }
     var longPressed by remember { mutableStateOf(false) }
+    // Programmes arrivés du serveur après coup : fondu. Depuis le cache, affichés directement.
+    val appear = remember { Animatable(if (programs != null) 1f else 0f) }
+    LaunchedEffect(programs != null) {
+        if (programs != null && appear.value < 1f) appear.animateTo(1f, tween(PROGRAMS_FADE_MS))
+    }
 
     fun programAt(time: Long): Int {
         if (visible.isEmpty()) return 0
@@ -705,8 +1157,21 @@ internal fun GuideRow(
             .fillMaxWidth()
             .height(ROW_HEIGHT)
             .testTag(GuideTags.ROW)
+            .then(if (moving) Modifier.border(2.dp, accent, CELL_SHAPE) else Modifier)
             .clip(CELL_SHAPE)
-            .background(if (hasFocus) Color.White.copy(alpha = 0.06f) else Color.Transparent)
+            .drawBehind {
+                val g = glow
+                if (g <= 0f) return@drawBehind
+                // Lueur d'accent qui part de la gauche, et un trait d'accent sur le bord.
+                drawRect(
+                    Brush.horizontalGradient(
+                        0f to accent.copy(alpha = 0.28f * g),
+                        0.4f to accent.copy(alpha = 0.08f * g),
+                        1f to Color.White.copy(alpha = 0.05f * g),
+                    ),
+                )
+                drawRect(accent.copy(alpha = g), size = Size(3.dp.toPx(), size.height))
+            }
             .onFocusChanged {
                 if (it.isFocused && !hasFocus) selected = programAt(cursor.time)
                 hasFocus = it.isFocused
@@ -741,7 +1206,14 @@ internal fun GuideRow(
                                 onLongClick()
                             }
                         } else if (e.type == KeyEventType.KeyUp) {
-                            if (pressed && !longPressed) onClick()
+                            if (pressed && !longPressed) {
+                                val program = visible.getOrNull(selected)
+                                if (onFutureProgram != null && program != null && program.start > now) {
+                                    onFutureProgram(program)
+                                } else {
+                                    onClick()
+                                }
+                            }
                             pressed = false
                         }
                         true
@@ -755,34 +1227,40 @@ internal fun GuideRow(
     ) {
         ChannelHeader(index, channel, playing, favorite, hasFocus, metrics.channelColumn)
         Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 2.dp)) {
-            // Ligne « maintenant », sous les cases pour ne pas barrer les titres.
-            Box(
-                Modifier
-                    .offset(x = perSecond * (now - windowStart).toFloat() - 1.dp)
-                    .width(2.dp)
-                    .fillMaxHeight()
-                    .background(accent.copy(alpha = 0.85f)),
+            ProgramStrip(
+                programs = visible,
+                windowStart = windowStart,
+                windowEnd = windowEnd,
+                now = now,
+                perSecond = perSecond,
+                cursor = if (hasFocus) selected else -1,
+                appear = { appear.value },
+                modifier = Modifier.fillMaxSize(),
             )
-            when {
-                programs == null -> Unit // Chargement : rien, la ligne reste sobre.
-                visible.isEmpty() -> NoGuideCell(hasFocus)
-                else -> visible.forEachIndexed { i, program ->
-                    val from = maxOf(program.start, windowStart)
-                    val to = minOf(program.end, windowEnd)
-                    ProgramCell(
-                        program = program,
-                        onAir = program.isOnAir(now),
-                        cursor = hasFocus && i == selected,
-                        showTime = perSecond * (to - from).toFloat() >= 120.dp,
-                        modifier = Modifier
-                            .offset(x = perSecond * (from - windowStart).toFloat())
-                            .width((perSecond * (to - from).toFloat() - CELL_GAP).coerceAtLeast(4.dp))
-                            .fillMaxHeight(),
-                    )
-                }
-            }
+            if (programs != null && visible.isEmpty()) NoGuideCell(hasFocus)
         }
     }
+}
+
+/**
+ * Étoile des favoris. [pop] : elle vient d'être ajoutée (appui long) et « saute », agrandie
+ * puis ramenée par un ressort. Au défilement, elle s'affiche sans animation.
+ */
+@Composable
+private fun FavoriteStar(color: Color, pop: Boolean) {
+    val scale = remember { Animatable(if (pop) 0.3f else 1f) }
+    LaunchedEffect(Unit) {
+        if (scale.value < 1f) scale.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = Spring.StiffnessMediumLow))
+    }
+    Text(
+        "★",
+        style = MaterialTheme.typography.labelLarge,
+        color = color,
+        modifier = Modifier.graphicsLayer {
+            scaleX = scale.value
+            scaleY = scale.value
+        },
+    )
 }
 
 @Composable
@@ -801,7 +1279,11 @@ private fun ChannelHeader(index: Int, channel: LiveChannel, playing: Boolean, fa
             maxLines = 1,
             modifier = Modifier.width(NUMBER_COLUMN).padding(start = 4.dp),
         )
-        ChannelLogo(channel, 46.dp, 30.dp)
+        // Favori au dernier affichage : l'étoile ne « saute » que si elle vient d'être ajoutée.
+        val wasFavorite = remember { BooleanArray(1) { favorite } }
+        SideEffect { wasFavorite[0] = favorite }
+        val logoScale by animateFloatAsState(if (rowFocused) LOGO_FOCUS_SCALE else 1f, tween(ROW_GLOW_MS), label = "logo")
+        Box(Modifier.graphicsLayer { scaleX = logoScale; scaleY = logoScale }) { ChannelLogo(channel, 46.dp, 30.dp) }
         Text(
             channel.name,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (rowFocused || playing) FontWeight.Bold else FontWeight.Normal),
@@ -810,45 +1292,144 @@ private fun ChannelHeader(index: Int, channel: LiveChannel, playing: Boolean, fa
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (favorite) Text("★", style = MaterialTheme.typography.labelLarge, color = accent)
+        if (favorite) FavoriteStar(accent, pop = !wasFavorite[0])
         if (playing) Text("▶", style = MaterialTheme.typography.labelMedium, color = accent)
     }
 }
 
+/** Case d'un programme, en pixels, avec ses textes déjà mesurés. */
+private class CellLayout(
+    val x: Float,
+    val width: Float,
+    val onAir: Boolean,
+    val title: TextLayoutResult?,
+    val time: TextLayoutResult?,
+)
+
+/**
+ * Programmes d'une ligne dessinés en une seule passe (cases, titres, heures, ligne
+ * « maintenant ») au lieu d'une dizaine de composables par ligne : défilement plus léger.
+ * Les textes sont mesurés quand les programmes changent ; déplacer le curseur ne fait que
+ * redessiner. Le curseur glisse d'une case à l'autre.
+ */
 @Composable
-private fun ProgramCell(program: Program, onAir: Boolean, cursor: Boolean, showTime: Boolean, modifier: Modifier) {
+private fun ProgramStrip(
+    programs: List<Program>,
+    windowStart: Long,
+    windowEnd: Long,
+    now: Long,
+    perSecond: Dp,
+    /** Case sous le curseur, -1 si la ligne n'a pas le focus. */
+    cursor: Int,
+    appear: () -> Float,
+    modifier: Modifier,
+) {
     val p = Glass.palette
     val accent = p.accent.color
-    val fill = when {
-        cursor -> accent
-        onAir -> Color.White.copy(alpha = 0.14f)
-        else -> Color.White.copy(alpha = 0.07f)
-    }
-    Box(modifier.clip(CELL_SHAPE).background(fill), contentAlignment = Alignment.CenterStart) {
-        Row(
-            Modifier.padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                program.title,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (cursor) Color.White else p.content.copy(alpha = if (onAir) 1f else 0.85f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (showTime) {
-                Text(
-                    formatTime(program.start),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (cursor) Color.White.copy(alpha = 0.8f) else p.contentMuted,
-                    maxLines = 1,
-                )
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val titleStyle = MaterialTheme.typography.labelLarge
+    val timeStyle = MaterialTheme.typography.labelMedium
+    val cells = remember(programs, windowStart, now, perSecond, density, titleStyle, timeStyle) {
+        with(density) {
+            val px = perSecond.toPx()
+            val gap = CELL_GAP.toPx()
+            val pad = CELL_PADDING.toPx()
+            val spacing = CELL_TEXT_SPACING.toPx()
+            programs.map { program ->
+                val from = maxOf(program.start, windowStart)
+                val to = minOf(program.end, windowEnd)
+                val full = px * (to - from)
+                val width = (full - gap).coerceAtLeast(4.dp.toPx())
+                val time = if (full >= 120.dp.toPx()) {
+                    measurer.measure(formatTime(program.start), timeStyle, maxLines = 1, softWrap = false)
+                } else {
+                    null
+                }
+                val room = (width - 2 * pad - (time?.let { it.size.width + spacing } ?: 0f)).toInt()
+                val title = if (room >= MIN_TITLE_PX) {
+                    measurer.measure(
+                        program.title,
+                        titleStyle,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                        maxLines = 1,
+                        constraints = Constraints(maxWidth = room),
+                    )
+                } else {
+                    null
+                }
+                CellLayout(px * (from - windowStart), width, program.isOnAir(now), title, time)
             }
         }
     }
+    val cursorX = remember { Animatable(0f) }
+    val cursorWidth = remember { Animatable(0f) }
+    val cursorShown = remember { BooleanArray(1) }
+    val target = cells.getOrNull(cursor)
+    LaunchedEffect(target?.x, target?.width) {
+        if (target == null) {
+            cursorShown[0] = false
+            return@LaunchedEffect
+        }
+        if (!cursorShown[0]) {
+            // Arrivée sur la ligne : le curseur apparaît en place, sans glisser depuis le bord.
+            cursorX.snapTo(target.x)
+            cursorWidth.snapTo(target.width)
+            cursorShown[0] = true
+        } else {
+            val spec = tween<Float>(CURSOR_GLIDE_MS, easing = FastOutSlowInEasing)
+            launch { cursorX.animateTo(target.x, spec) }
+            launch { cursorWidth.animateTo(target.width, spec) }
+        }
+    }
+    val idleFill = Color.White.copy(alpha = 0.07f)
+    val onAirFill = Color.White.copy(alpha = 0.14f)
+    val nowColor = accent.copy(alpha = 0.85f)
+    val titleOnAir = p.content
+    val titleLater = p.content.copy(alpha = 0.85f)
+    val timeColor = p.contentMuted
+    val cursorTime = Color.White.copy(alpha = 0.8f)
+    Box(
+        modifier.drawBehind {
+            val h = size.height
+            val radius = CornerRadius(CELL_RADIUS.toPx())
+            val pad = CELL_PADDING.toPx()
+            val spacing = CELL_TEXT_SPACING.toPx()
+            // Ligne « maintenant », sous les cases pour ne pas barrer les titres.
+            val line = 2.dp.toPx()
+            drawRect(nowColor, Offset(perSecond.toPx() * (now - windowStart) - line / 2, 0f), Size(line, h))
+            val a = appear()
+            if (a <= 0f || cells.isEmpty()) return@drawBehind
+            for (c in cells) {
+                drawRoundRect(if (c.onAir) onAirFill else idleFill, Offset(c.x, 0f), Size(c.width, h), radius, alpha = a)
+            }
+            cells.getOrNull(cursor)?.let { c ->
+                // Tant que le curseur n'est pas posé (première image après le focus), la case elle-même.
+                val x = if (cursorShown[0]) cursorX.value else c.x
+                val w = if (cursorShown[0]) cursorWidth.value else c.width
+                drawRoundRect(accent, Offset(x, 0f), Size(w, h), radius, alpha = a)
+            }
+            cells.forEachIndexed { i, c ->
+                val onCursor = i == cursor
+                var x = c.x + pad
+                c.title?.let {
+                    val color = if (onCursor) Color.White else if (c.onAir) titleOnAir else titleLater
+                    drawText(it, color = color, topLeft = Offset(x, (h - it.size.height) / 2f), alpha = a)
+                    x += it.size.width + spacing
+                }
+                c.time?.let {
+                    drawText(it, color = if (onCursor) cursorTime else timeColor, topLeft = Offset(x, (h - it.size.height) / 2f), alpha = a)
+                }
+            }
+        },
+    )
 }
+
+private val CELL_RADIUS = 6.dp
+private val CELL_PADDING = 10.dp
+private val CELL_TEXT_SPACING = 8.dp
+private const val MIN_TITLE_PX = 12
 
 /** Chaîne sans guide : une seule case discrète sur toute la largeur. */
 @Composable
@@ -886,5 +1467,36 @@ internal fun Modifier.throttleKeyRepeat(minIntervalMs: Long = 60L): Modifier = c
         if (e.nativeKeyEvent.repeatCount > 0 && t - last[0] < minIntervalMs) return@onPreviewKeyEvent true
         last[0] = t
         false
+    }
+}
+
+/**
+ * Défilement à focus fixe : la ligne focalisée se cale vers le haut de la grille ([FOCUS_PIVOT])
+ * et la liste glisse dessous, comme sur les guides des box TV, au lieu d'un focus qui descend
+ * jusqu'au bas de l'écran avant que la liste ne bouge.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun FixedFocusScroll(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalBringIntoViewSpec provides PivotBringIntoViewSpec, content = content)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Stable
+private object PivotBringIntoViewSpec : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val leading = FOCUS_PIVOT * containerSize
+        // Élément trop grand pour tenir sous le pivot : on l'aligne sur le bas.
+        val target = if (size <= containerSize && containerSize - leading < size) containerSize - size else leading
+        return offset - target
+    }
+}
+
+/** Clés des lignes, uniques même si une playlist M3U répète une chaîne. */
+internal fun uniqueKeys(channels: List<LiveChannel>): List<String> {
+    val seen = HashMap<String, Int>(channels.size * 2)
+    return channels.map { c ->
+        val n = seen.merge(c.key, 1, Int::plus)!!
+        if (n == 1) c.key else "${c.key}#$n"
     }
 }

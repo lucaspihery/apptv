@@ -1,16 +1,17 @@
 package io.github.lucaspihery.apptv.app
 
 import androidx.activity.compose.LocalActivity
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Modifier
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import io.github.lucaspihery.apptv.core.designsystem.component.Splash
 import io.github.lucaspihery.apptv.core.designsystem.glass.GlassBackground
 import io.github.lucaspihery.apptv.feature.live.ChannelsRoute
 import io.github.lucaspihery.apptv.feature.live.PlayerRoute
@@ -33,17 +34,27 @@ sealed interface Route {
     @Serializable data class Guide(val categoryId: String?) : Route
 }
 
+private const val SCREEN_FADE_MS = 150
+
 @Composable
 fun ApptvNavHost(viewModel: StartViewModel = hiltViewModel()) {
     val start by viewModel.startRoute.collectAsStateWithLifecycle()
     val route = start
     if (route == null) {
-        // Lecture du compte enregistré (quelques ms) : fond seul, sans clignotement.
-        GlassBackground { Box(Modifier.fillMaxSize()) }
+        // Lecture du compte enregistré : écran de démarrage (le même que pendant le chargement du catalogue).
+        GlassBackground { Splash() }
         return
     }
     val nav = rememberNavController()
-    NavHost(navController = nav, startDestination = route) {
+    // Fondu court entre écrans : celui de Navigation par défaut dure 700 ms (appli lente au ressenti).
+    NavHost(
+        navController = nav,
+        startDestination = route,
+        enterTransition = { fadeIn(tween(SCREEN_FADE_MS)) },
+        exitTransition = { fadeOut(tween(SCREEN_FADE_MS)) },
+        popEnterTransition = { fadeIn(tween(SCREEN_FADE_MS)) },
+        popExitTransition = { fadeOut(tween(SCREEN_FADE_MS)) },
+    ) {
         composable<Route.Login> {
             LoginRoute(onLoggedIn = {
                 nav.navigate(Route.Home) { popUpTo<Route.Login> { inclusive = true } }

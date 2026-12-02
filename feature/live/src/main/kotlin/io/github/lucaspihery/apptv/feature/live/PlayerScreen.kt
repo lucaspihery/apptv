@@ -1,5 +1,20 @@
 package io.github.lucaspihery.apptv.feature.live
 
+import kotlin.math.roundToInt
+import io.github.lucaspihery.apptv.core.data.live.LiveChannel
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.FastOutSlowInEasing
 import android.app.Activity
 import androidx.core.graphics.drawable.toDrawable
 import android.view.SurfaceView
@@ -8,6 +23,11 @@ import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
@@ -117,6 +137,39 @@ fun PlayerRoute(
     val focus = remember { FocusRequester() }
     LaunchedEffect(fullscreen) { if (fullscreen) runCatching { focus.requestFocus() } }
 
+    // Position de la grille gardée pendant le plein écran : le guide revient tel qu'on l'a laissé.
+    val guideList = rememberLazyListState()
+
+    // Passage guide <-> plein écran : bref fondu depuis le noir, qui masque le changement de
+    // sortie vidéo (TextureView <-> SurfaceView). Dessiné au-dessus, rien en dessous de l'image ;
+    // à zéro, plus rien n'est dessiné.
+    val veil = remember { Animatable(0f) }
+    val firstMode = remember { BooleanArray(1) { true } }
+    // Mini lecteur -> plein écran : l'image figée de l'aperçu grandit de son cadre jusqu'à
+    // l'écran entier, puis s'efface sur la vraie vidéo. Une seule petite image copiée.
+    val previewBounds = remember { arrayOfNulls<Rect>(1) }
+    val miniView = remember { arrayOfNulls<TextureView>(1) }
+    var expandFrom by remember { mutableStateOf<Rect?>(null) }
+    var expandFrame by remember { mutableStateOf<ImageBitmap?>(null) }
+    val grow = remember { Animatable(1f) }
+    LaunchedEffect(fullscreen) {
+        if (firstMode[0]) {
+            firstMode[0] = false
+            return@LaunchedEffect
+        }
+        try {
+            veil.snapTo(1f)
+            if (fullscreen && expandFrom != null) {
+                grow.snapTo(0f)
+                grow.animateTo(1f, tween(EXPAND_MS, easing = FastOutSlowInEasing))
+            }
+            veil.animateTo(0f, tween(VEIL_MS))
+        } finally {
+            expandFrom = null
+            expandFrame = null
+        }
+    }
+
     fun back() {
         when {
             mode == PlayerMode.GUIDE && !startedInGuide && state.channel != null -> mode = PlayerMode.FULLSCREEN
@@ -170,10 +223,19 @@ fun PlayerRoute(
                     .focusable(),
             ) {
                 FullscreenVideo(viewModel.player)
+                // Zapping : logo et nom de la chaîne (qui pulsent) au lieu d'une image noire ou figée.
+                AnimatedVisibility(
+                    visible = state.channel != null && state.buffering && state.error == null,
+                    enter = fadeIn(tween(TUNING_FADE_MS, delayMillis = TUNING_DELAY_MS)),
+                    exit = fadeOut(tween(TUNING_FADE_MS)),
+                ) {
+                    state.channel?.let { TuningOverlay(it, compact = false, Modifier.fillMaxSize()) }
+                }
                 AnimatedVisibility(
                     visible = bannerVisible || state.error != null,
-                    enter = fadeIn(tween(200)),
-                    exit = fadeOut(tween(200)),
+                    // Le bandeau monte depuis le bas en apparaissant (dégradé seul, rien de coûteux sur la vidéo).
+                    enter = fadeIn(tween(BANNER_MS)) + slideInVertically(tween(BANNER_MS)) { it / 3 },
+                    exit = fadeOut(tween(BANNER_MS)) + slideOutVertically(tween(BANNER_MS)) { it / 3 },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 ) {
                     PlayerBanner(state)
@@ -184,11 +246,13 @@ fun PlayerRoute(
                 state = state,
                 epg = viewModel.epg,
                 preview = { modifier ->
-                    if (state.channel != null) MiniVideo(viewModel.player, modifier) else Box(modifier)
+                    if (state.channel != null) MiniVideo(viewModel.player, modifier) { miniView[0] = it } else Box(modifier)
                 },
                 actions = GuideActions(
                     select = { i ->
                         if (i == state.playingIndex && state.error == null) {
+                            expandFrame = miniView[0]?.takeIf { it.isAvailable }?.bitmap?.asImageBitmap()
+                            expandFrom = previewBounds[0]
                             mode = PlayerMode.FULLSCREEN
                         } else {
                             viewModel.select(i)
@@ -199,8 +263,71 @@ fun PlayerRoute(
                     openSearch = onSearch,
                     logout = { viewModel.logout(onLoggedOut) },
                     reload = { viewModel.load(refresh = true) },
+                    moveFavorite = viewModel::moveFavorite,
+                    toggleHidden = viewModel::toggleHidden,
+                    toggleShowHidden = viewModel::toggleShowHidden,
                 ),
                 panelAtStart = if (openCategories) GuidePanel.CATEGORIES else GuidePanel.NONE,
+                list = guideList,
+                onPreviewBounds = { previewBounds[0] = it },
+            )
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val a = veil.value
+                    if (a <= 0f) return@drawBehind
+                    drawRect(Color.Black, alpha = a)
+                    val from = expandFrom ?: return@drawBehind
+                    val frame = expandFrame ?: return@drawBehind
+                    val t = grow.value
+                    val left = from.left * (1 - t)
+                    val top = from.top * (1 - t)
+                    val width = from.width + (size.width - from.width) * t
+                    val height = from.height + (size.height - from.height) * t
+                    drawImage(
+                        frame,
+                        dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+                        dstSize = IntSize(width.roundToInt(), height.roundToInt()),
+                        alpha = a,
+                        filterQuality = FilterQuality.Low,
+                    )
+                },
+        )
+    }
+}
+
+private const val BANNER_MS = 220
+private const val VEIL_MS = 200
+private const val EXPAND_MS = 260
+private const val PULSE_MS = 700
+
+/**
+ * Chaîne en cours de chargement : logo et nom au centre, qui pulsent doucement, sur un voile
+ * sombre uni (jamais de flou sur la vidéo). La pulsation n'agit que sur la couche (alpha).
+ */
+@Composable
+internal fun TuningOverlay(channel: LiveChannel, compact: Boolean, modifier: Modifier) {
+    val pulse by rememberInfiniteTransition(label = "zapping").animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(PULSE_MS, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "pulsation",
+    )
+    Box(modifier.background(Color.Black.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.graphicsLayer { alpha = pulse },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 16.dp),
+        ) {
+            if (compact) ChannelLogo(channel, 72.dp, 44.dp) else ChannelLogo(channel, 176.dp, 104.dp)
+            Text(
+                channel.name,
+                style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.headlineMedium,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -219,10 +346,18 @@ private fun FullscreenVideo(player: ExoPlayer) {
 
 /** Sortie du mini lecteur : `TextureView`, qui se dessine dans l'interface (coins, superposition). */
 @Composable
-private fun MiniVideo(player: ExoPlayer, modifier: Modifier) {
+private fun MiniVideo(player: ExoPlayer, modifier: Modifier, onView: (TextureView?) -> Unit) {
     AndroidView(
-        factory = { ctx -> TextureView(ctx).also { player.setVideoTextureView(it) } },
-        onRelease = { player.clearVideoTextureView(it) },
+        factory = { ctx ->
+            TextureView(ctx).also {
+                player.setVideoTextureView(it)
+                onView(it)
+            }
+        },
+        onRelease = {
+            player.clearVideoTextureView(it)
+            onView(null)
+        },
         modifier = modifier,
     )
 }
@@ -243,7 +378,7 @@ internal fun PlayerBanner(state: PlayerUiState) {
                 Text(it.toString(), style = MaterialTheme.typography.headlineMedium, color = Color.White.copy(alpha = 0.7f))
             }
             Text(state.channel?.name.orEmpty(), style = MaterialTheme.typography.headlineMedium, color = Color.White)
-            QualityBadges(state.quality)
+            QualityBadges(state.quality, animate = true)
         }
         val now = System.currentTimeMillis() / 1000
         val current = state.programs.firstOrNull { it.end > now }

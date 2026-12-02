@@ -1,5 +1,10 @@
 package io.github.lucaspihery.apptv.feature.live
 
+import io.github.lucaspihery.apptv.core.designsystem.component.Wordmark
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,14 +48,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Icon
@@ -196,15 +196,7 @@ internal fun TopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            buildAnnotatedString {
-                append("App")
-                withStyle(SpanStyle(color = p.accent.color)) { append("TV") }
-            },
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp),
-            color = p.content,
-            modifier = Modifier.padding(start = 4.dp),
-        )
+        Wordmark(MaterialTheme.typography.titleLarge, Modifier.padding(start = 4.dp))
         Spacer(Modifier.weight(1f))
         Text(formatTime(now), style = MaterialTheme.typography.labelLarge, color = p.contentMuted)
         Spacer(Modifier.width(4.dp))
@@ -465,6 +457,7 @@ private fun HomeGuide(
     Column(Modifier.fillMaxSize()) {
         FocusedProgram({ focused }, now, Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp))
         TimeRuler(windowStart, now, metrics, perSecond)
+        FixedFocusScroll {
         LazyColumn(
             state = listState,
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -489,6 +482,7 @@ private fun HomeGuide(
                     onLongClick = { actions.toggleFavorite(channel) },
                 )
             }
+        }
         }
     }
     }
@@ -527,15 +521,25 @@ private fun FocusedProgram(focused: () -> GuideFocus?, now: Long, modifier: Modi
     }
 }
 
+private const val SHEET_SLIDE_MS = 200
+private val SHEET_SLIDE_DISTANCE = 64.dp
+
 /** Panneau « Compte » ou « Paramètres ». Retour le ferme. */
 @Composable
 internal fun SheetPanel(sheet: Sheet, onLogout: () -> Unit, close: () -> Unit) {
     val p = Glass.palette
     val focus = remember { FocusRequester() }
     LaunchedEffect(sheet) { runCatching { focus.requestFocus() } }
+    // Le panneau glisse depuis la droite (sous ses boutons) : couche seule, sans recomposition.
+    val slide = remember { Animatable(1f) }
+    LaunchedEffect(Unit) { slide.animateTo(0f, tween(SHEET_SLIDE_MS, easing = FastOutSlowInEasing)) }
     Box(
         Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationX = slide.value * SHEET_SLIDE_DISTANCE.toPx()
+                alpha = 1f - slide.value
+            }
             .onPreviewKeyEvent {
                 if (it.key != Key.Back) return@onPreviewKeyEvent false
                 if (it.type == KeyEventType.KeyUp) close()

@@ -11,6 +11,7 @@ import io.github.lucaspihery.apptv.core.data.core.IptvCore
 import io.github.lucaspihery.apptv.core.data.core.PlaylistInfo
 import io.github.lucaspihery.apptv.core.data.core.XtreamAccountInfo
 import io.github.lucaspihery.apptv.core.data.crypto.AesGcmCipher
+import io.github.lucaspihery.apptv.core.data.live.CatalogCache
 import io.github.lucaspihery.apptv.core.data.live.DefaultLiveRepository
 import io.github.lucaspihery.apptv.core.data.live.LiveCatalog
 import io.github.lucaspihery.apptv.core.data.live.LiveCategory
@@ -127,13 +128,18 @@ class DefaultAccountRepositoryTest {
         val core = FakeCore()
         val (repo, _) = repo(core)
         repo.loginXtream("exemple.tv", "alice", "secret")
-        val live = DefaultLiveRepository(repo, core, StandardTestDispatcher(testScheduler))
+        val disk = CatalogCache(tmp.newFile("catalogue.bin"), AesGcmCipher { key })
+        val live = DefaultLiveRepository(repo, core, disk, StandardTestDispatcher(testScheduler))
         val first = live.catalog()
         assertTrue(first is CoreResult.Ok)
         live.catalog()
         assertEquals(1, core.calls.count { it.startsWith("live") })
+        // Relancement : un nouveau dépôt relit le catalogue enregistré, sans appel réseau.
+        val restarted = DefaultLiveRepository(repo, core, disk, StandardTestDispatcher(testScheduler))
+        assertEquals((first as CoreResult.Ok).value, restarted.cachedCatalog())
+        assertEquals(1, core.calls.count { it.startsWith("live") })
         assertTrue(core.calls.contains("live http://exemple.tv alice secret"))
-        val channel = (first as CoreResult.Ok).value.channels.single()
+        val channel = first.value.channels.single()
         assertEquals("http://exemple.tv/live/alice/secret/101.ts", live.streamUrl(channel))
         assertFalse(channel.toString().contains("secret"))
     }

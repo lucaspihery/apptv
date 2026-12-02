@@ -32,7 +32,13 @@ import javax.inject.Inject
 
 /** Entrée de la colonne de gauche : `id == null` pour « Toutes les chaînes ». */
 @Immutable
-data class CategoryItem(val id: String?, val name: String, val count: Int)
+data class CategoryItem(
+    val id: String?,
+    val name: String,
+    val count: Int,
+    /** Masquée par l'utilisateur : absente des menus et de la recherche (affichée grisée sur demande). */
+    val hidden: Boolean = false,
+)
 
 @Immutable
 data class ChannelsUiState(
@@ -99,6 +105,10 @@ class ChannelsViewModel internal constructor(
     private var favoriteChannels: List<LiveChannel> = emptyList()
     private var historyKeys: List<String> = emptyList()
     private var historyChannels: List<LiveChannel> = emptyList()
+    private var favoriteOrder: List<String> = emptyList()
+
+    /** Catégories masquées : leurs chaînes ne sortent pas dans la recherche. */
+    private var hiddenCategories: Set<String> = emptySet()
 
     /** Dernière chaîne ouverte par catégorie, pour y revenir au retour du lecteur. */
     private val lastPlayed = HashMap<String?, Int>()
@@ -114,6 +124,15 @@ class ChannelsViewModel internal constructor(
         viewModelScope.launch {
             historyRepo.qualities.collect { q -> _state.update { it.copy(qualities = q) } }
         }
+        viewModelScope.launch {
+            favoritesRepo.order.collect { order ->
+                favoriteOrder = order
+                onFavoritesChanged(_state.value.favorites)
+            }
+        }
+        viewModelScope.launch {
+            favoritesRepo.hiddenCategories.collect { hiddenCategories = it }
+        }
     }
 
     fun load(refresh: Boolean = true) {
@@ -128,7 +147,7 @@ class ChannelsViewModel internal constructor(
                     byCategory = index
                     baseItems = items
                     normalizedNames = null
-                    favoriteChannels = withContext(compute) { r.value.playlist(VirtualCategories.FAVORITES, _state.value.favorites) }
+                    favoriteChannels = withContext(compute) { r.value.playlist(VirtualCategories.FAVORITES, _state.value.favorites, favoriteOrder = favoriteOrder) }
                     historyChannels = withContext(compute) { r.value.historyChannels(historyKeys) }
                     _state.update {
                         val selected = it.selectedCategoryId?.takeIf { id -> id in index || id in VIRTUAL }
@@ -209,7 +228,7 @@ class ChannelsViewModel internal constructor(
 
     private suspend fun onFavoritesChanged(favs: Set<String>) {
         val c = catalog
-        favoriteChannels = if (c == null) emptyList() else withContext(compute) { c.playlist(VirtualCategories.FAVORITES, favs) }
+        favoriteChannels = if (c == null) emptyList() else withContext(compute) { c.playlist(VirtualCategories.FAVORITES, favs, favoriteOrder = favoriteOrder) }
         _state.update {
             it.copy(
                 favorites = favs,
@@ -244,9 +263,10 @@ class ChannelsViewModel internal constructor(
         val names = normalizedNames ?: Array(c.channels.size) { normalize(c.channels[it].name) }.also { normalizedNames = it }
         val words = q.split(' ').filter { it.isNotEmpty() }
         val out = ArrayList<LiveChannel>()
+        val hidden = hiddenCategories
         for (i in names.indices) {
             val n = names[i]
-            if (words.all { n.contains(it) }) out += c.channels[i]
+            if (words.all { n.contains(it) } && c.channels[i].categoryId !in hidden) out += c.channels[i]
             if (out.size >= MAX_RESULTS) break
         }
         return out

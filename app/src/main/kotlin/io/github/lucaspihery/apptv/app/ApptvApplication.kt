@@ -14,7 +14,7 @@ class ApptvApplication : Application(), SingletonImageLoader.Factory {
 
     /**
      * Logos des chaînes : petite mémoire (TV avec 1 à 2 Go de RAM), cache disque pour ne
-     * pas les retélécharger à chaque ouverture, pas de fondu (fluidité au défilement).
+     * pas les retélécharger à chaque ouverture. Fondu court réglé par requête (ChannelLogo).
      */
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)

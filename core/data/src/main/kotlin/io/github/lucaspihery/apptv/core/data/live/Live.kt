@@ -49,13 +49,32 @@ data class LiveCatalog(val categories: List<LiveCategory>, val channels: List<Li
     fun channelsOf(categoryId: String?): List<LiveChannel> =
         if (categoryId == null) channels else channels.filter { it.categoryId == categoryId }
 
-    /** Liste de zapping : une catégorie, toutes les chaînes, les favoris ou l'historique. */
-    fun playlist(categoryId: String?, favorites: Set<String>, history: List<String> = emptyList()): List<LiveChannel> =
+    /**
+     * Liste de zapping : une catégorie, toutes les chaînes, les favoris ou l'historique.
+     * Favoris dans l'ordre choisi ([favoriteOrder]), ceux qui n'y sont pas ensuite, dans l'ordre du catalogue.
+     */
+    fun playlist(
+        categoryId: String?,
+        favorites: Set<String>,
+        history: List<String> = emptyList(),
+        favoriteOrder: List<String> = emptyList(),
+    ): List<LiveChannel> =
         when (categoryId) {
-            VirtualCategories.FAVORITES -> channels.filter { it.key in favorites }
+            VirtualCategories.FAVORITES -> orderedFavorites(favorites, favoriteOrder)
             VirtualCategories.HISTORY -> historyChannels(history)
             else -> channelsOf(categoryId)
         }
+
+    /** Favoris : d'abord dans l'ordre choisi, puis les autres dans l'ordre du catalogue. */
+    fun orderedFavorites(favorites: Set<String>, order: List<String>): List<LiveChannel> {
+        if (favorites.isEmpty()) return emptyList()
+        val inCatalog = channels.filter { it.key in favorites }
+        if (order.isEmpty()) return inCatalog
+        val rank = HashMap<String, Int>(order.size * 2)
+        order.forEachIndexed { i, k -> rank.putIfAbsent(k, i) }
+        // Tri stable : à rang égal (absents de l'ordre), l'ordre du catalogue est gardé.
+        return inCatalog.sortedBy { rank[it.key] ?: Int.MAX_VALUE }
+    }
 
     /** Chaînes de l'historique dans son ordre ; celles disparues du catalogue sont ignorées. */
     fun historyChannels(history: List<String>): List<LiveChannel> {

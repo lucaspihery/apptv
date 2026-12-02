@@ -19,6 +19,12 @@ interface LiveRepository {
     /** Catalogue du compte actif, gardé en mémoire tant que le compte ne change pas. */
     suspend fun catalog(refresh: Boolean = false): CoreResult<LiveCatalog>
 
+    /**
+     * Catalogue déjà connu, sans réseau : en mémoire, sinon celui enregistré sur la TV au
+     * dernier chargement réussi. `null` s'il n'y en a pas (premier lancement, autre compte).
+     */
+    suspend fun cachedCatalog(): LiveCatalog? = null
+
     /** URL de lecture (contient souvent des identifiants : ne jamais la journaliser). */
     suspend fun streamUrl(channel: LiveChannel): String?
 }
@@ -27,6 +33,7 @@ interface LiveRepository {
 class DefaultLiveRepository @Inject constructor(
     private val accounts: DefaultAccountRepository,
     private val core: IptvCore,
+    private val disk: CatalogCache,
     @param:IoDispatcher private val io: CoroutineDispatcher,
 ) : LiveRepository {
 
@@ -42,10 +49,23 @@ class DefaultLiveRepository @Inject constructor(
                 AccountType.XTREAM -> core.xtreamLiveCatalog(account.server, account.username.orEmpty(), secret)
                 AccountType.M3U -> core.m3uLiveCatalog(secret)
             }
-            cached = (result as? CoreResult.Ok)?.let { account to it.value }
+            (result as? CoreResult.Ok)?.let {
+                cached = account to it.value
+                // Pour le prochain lancement : l'appli s'ouvrira sur ce catalogue sans attendre le serveur.
+                disk.write(idOf(account), it.value)
+            }
             result
         }
     }
+
+    override suspend fun cachedCatalog(): LiveCatalog? = withContext(io) {
+        val account = accounts.account.first() ?: return@withContext null
+        cached?.let { (a, c) -> if (a == account) return@withContext c }
+        disk.read(idOf(account))
+    }
+
+    /** Compte du catalogue enregistré : type, serveur et identifiant (jamais le mot de passe). */
+    private fun idOf(a: SavedAccount) = "${a.type}.${a.server}.${a.username.orEmpty()}"
 
     override suspend fun streamUrl(channel: LiveChannel): String? = withContext(io) {
         channel.url?.let { return@withContext it }
