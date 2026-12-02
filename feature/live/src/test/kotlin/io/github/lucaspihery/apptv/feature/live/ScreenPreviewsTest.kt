@@ -192,12 +192,12 @@ class ScreenPreviewsTest {
 
     @Test
     fun accueil_sans_chaine_lancee() {
-        // Au lancement, avant de choisir une chaîne : « Mes chaînes » à la place du mini lecteur.
-        val start = guideState().copy(channel = null, playingIndex = -1, quality = null, favoriteChannels = channels.take(5))
+        // Au lancement, avant de choisir une chaîne : pas de cadre vide, les informations à gauche.
+        val start = guideState().copy(channel = null, playingIndex = -1, quality = null, categoryId = VirtualCategories.FAVORITES)
         compose.setContent {
             ApptvTheme { GuideScreen(start, epg, { Box(it) }, GuideActions({}, {})) }
         }
-        shoot("10-accueil-mes-chaines")
+        shoot("10-accueil-sans-chaine")
     }
 
     private fun guideState() = PlayerUiState(

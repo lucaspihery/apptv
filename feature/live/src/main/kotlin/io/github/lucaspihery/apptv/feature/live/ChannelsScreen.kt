@@ -396,7 +396,8 @@ private fun Content(
                     )
                 }
                 when {
-                    channels.isNotEmpty() && state.hasGuide -> HomeGuide(state, epg, actions, channelList, target, channelFocus, now)
+                    // Recherche : simple liste ; partout ailleurs, la grille des programmes.
+                    channels.isNotEmpty() && state.hasGuide && categoryId != SEARCH -> HomeGuide(state, epg, actions, channelList, target, channelFocus, now)
                     channels.isNotEmpty() -> {
                         val requester = Modifier.focusRequester(channelFocus)
                         LazyColumn(

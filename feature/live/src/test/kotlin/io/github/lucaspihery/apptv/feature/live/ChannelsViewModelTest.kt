@@ -83,8 +83,11 @@ class ChannelsViewModelTest {
         vm.setQuery("fôot")
         advanceTimeBy(300)
         assertEquals(listOf("Foot"), vm.state.value.channels.map { it.name })
-        // Lecture d'un résultat : on zappe ensuite dans toutes les chaînes.
-        assertEquals(null to 2, vm.playTarget(0))
+        // Lecture d'un résultat : on zappe ensuite dans sa catégorie.
+        assertEquals("sport" to 0, vm.playTarget(0))
+        vm.setQuery("france")
+        advanceTimeBy(300)
+        assertEquals("tnt" to 1, vm.playTarget(0))
     }
 
     @Test

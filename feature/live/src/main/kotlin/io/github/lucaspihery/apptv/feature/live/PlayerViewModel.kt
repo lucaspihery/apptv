@@ -62,20 +62,17 @@ data class PlayerUiState(
     /** Panneau des catégories du guide (Mes chaînes, Historique, Toutes, puis les catégories). */
     val categories: List<CategoryItem> = emptyList(),
     val categoryId: String? = null,
-    /** Premières chaînes de « Mes chaînes », montrées avant le choix d'une chaîne. */
-    val favoriteChannels: List<LiveChannel> = emptyList(),
     /** Catalogue indisponible (réseau…) : message affiché à la place de la grille. */
     val loadError: String? = null,
 )
 
-/** Entrées du panneau des catégories, avec le nombre de chaînes. */
+/** Entrées du panneau des catégories, avec le nombre de chaînes (pas de « Toutes les chaînes »). */
 internal fun categoryItems(c: LiveCatalog): List<CategoryItem> {
     val counts = HashMap<String?, Int>()
     for (ch in c.channels) counts[ch.categoryId] = (counts[ch.categoryId] ?: 0) + 1
     return buildList {
         add(CategoryItem(VirtualCategories.FAVORITES, FAVORITES_NAME, -1))
         add(CategoryItem(VirtualCategories.HISTORY, HISTORY_NAME, -1))
-        add(CategoryItem(null, ALL, c.channels.size))
         for (cat in c.categories) add(CategoryItem(cat.id, cat.name, counts[cat.id] ?: 0))
     }
 }
@@ -152,11 +149,7 @@ class PlayerViewModel @Inject constructor(
     init {
         load()
         viewModelScope.launch {
-            favorites.favorites.collect { favs ->
-                val c = catalog
-                val favChannels = if (c == null) emptyList() else withContext(Dispatchers.Default) { favoritesOf(c, favs) }
-                _state.update { it.copy(favorites = favs, favoriteChannels = favChannels) }
-            }
+            favorites.favorites.collect { favs -> _state.update { it.copy(favorites = favs) } }
         }
     }
 
@@ -174,10 +167,19 @@ class PlayerViewModel @Inject constructor(
             this@PlayerViewModel.catalog = catalog
             val favs = favorites.favorites.first()
             val hist = history.history.first()
-            val (index0, categories, favChannels) = withContext(Dispatchers.Default) {
-                Triple(ChannelsViewModel.buildIndex(catalog).first, categoryItems(catalog), favoritesOf(catalog, favs))
+            val (index0, categories) = withContext(Dispatchers.Default) {
+                ChannelsViewModel.buildIndex(catalog).first to categoryItems(catalog)
             }
             byCategory = index0
+            // Pas de liste « toutes les chaînes » à l'écran : on ouvre « Mes chaînes », sinon la
+            // première catégorie (ou celle de la chaîne lancée depuis la recherche).
+            if (categoryId == null) {
+                categoryId = when {
+                    autoplay -> null
+                    favs.isNotEmpty() -> VirtualCategories.FAVORITES
+                    else -> catalog.categories.firstOrNull { !byCategory[it.id].isNullOrEmpty() }?.id
+                }
+            }
             channels = playlistOf(catalog, categoryId, favs, hist)
             _state.update {
                 it.copy(
@@ -185,7 +187,6 @@ class PlayerViewModel @Inject constructor(
                     ready = true,
                     categories = categories,
                     categoryId = categoryId,
-                    favoriteChannels = favChannels,
                 )
             }
             when {
@@ -201,23 +202,6 @@ class PlayerViewModel @Inject constructor(
             VirtualCategories.FAVORITES, VirtualCategories.HISTORY -> withContext(Dispatchers.Default) { c.playlist(id, favs, hist) }
             else -> byCategory[id] ?: c.channelsOf(id)
         }
-
-    private fun favoritesOf(c: LiveCatalog, favs: Set<String>): List<LiveChannel> =
-        if (favs.isEmpty()) emptyList() else c.channels.asSequence().filter { it.key in favs }.take(MAX_FAVORITES_SHOWN).toList()
-
-    /** Écran principal, avant toute lecture : lance une chaîne de « Mes chaînes ». */
-    fun playChannel(channel: LiveChannel) {
-        val i = channels.indexOfFirst { it.key == channel.key }
-        if (i >= 0) {
-            tune(i)
-            return
-        }
-        // Absente de la liste affichée : on passe sur « Mes chaînes » pour pouvoir zapper dedans.
-        selectCategoryThen(VirtualCategories.FAVORITES) { list ->
-            val j = list.indexOfFirst { it.key == channel.key }
-            if (j >= 0) tune(j)
-        }
-    }
 
     fun logout(onDone: () -> Unit) {
         viewModelScope.launch {
@@ -374,7 +358,6 @@ class PlayerViewModel @Inject constructor(
         const val ARG_INDEX = "index"
         private const val USER_AGENT = "apptv/0.1 (Android TV)"
         private const val HISTORY_AFTER_MS = 5_000L
-        private const val MAX_FAVORITES_SHOWN = 8
         private const val MEASURE_SETTLE_MS = 1_500L
         private const val MEASURE_WINDOW_MS = 3_000L
     }

@@ -3,8 +3,6 @@ package io.github.lucaspihery.apptv.feature.live
 import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.IntOffset
@@ -90,8 +88,6 @@ class GuideActions(
     val toggleFavorite: (LiveChannel) -> Unit,
     /** Panneau des catégories (touche gauche) : change la liste affichée. */
     val selectCategory: (String?) -> Unit = {},
-    /** Chaîne de « Mes chaînes » choisie avant toute lecture. */
-    val playChannel: (LiveChannel) -> Unit = {},
     val openSearch: () -> Unit = {},
     val logout: () -> Unit = {},
     /** Catalogue indisponible : OK pour le redemander. */
@@ -149,12 +145,12 @@ private const val CATEGORY_SETTLE_MS = 300L
 
 /**
  * Écran principal : le guide des programmes, avec le nom de l'appli en haut à gauche et les
- * boutons (recherche, paramètres, compte) en haut à droite. En dessous : mini lecteur (ou,
- * tant qu'aucune chaîne n'est lancée, quelques chaînes de « Mes chaînes ») et informations du
+ * boutons (recherche, paramètres, compte) en haut à droite. En dessous : mini lecteur (absent
+ * tant qu'aucune chaîne n'est lancée, les informations prennent alors sa place) et informations du
  * programme sous le curseur, puis la grille horaire avec la ligne « maintenant ».
  *
  * Gauche au premier programme : tout le guide glisse vers la droite et les catégories
- * apparaissent ; gauche à nouveau : le menu (Toutes, Mes chaînes, Historique, Recherche).
+ * apparaissent ; gauche à nouveau : le menu (Mes chaînes, Historique, Recherche).
  * Droite ou retour referment un niveau. Seul un décalage horizontal est animé (phase de
  * placement, ni recomposition ni flou), ce qui reste fluide sur une TV modeste.
  *
@@ -236,18 +232,8 @@ fun GuideScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(Modifier.fillMaxWidth().height(PREVIEW_HEIGHT), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                            val favorites = state.favoriteChannels
-                            if (state.channel == null && favorites.isNotEmpty()) {
-                                FavoritesStrip(
-                                    channels = favorites,
-                                    epg = epg,
-                                    now = now,
-                                    enabled = panel == GuidePanel.NONE,
-                                    onFocused = { focused = it },
-                                    onPlay = actions.playChannel,
-                                    modifier = Modifier.weight(1.3f).fillMaxHeight(),
-                                )
-                            } else {
+                            // Pas encore de chaîne lancée : pas de cadre vide, les informations prennent la place.
+                            if (state.channel != null) {
                                 PreviewFrame(state, preview, Modifier.fillMaxHeight().aspectRatio(16f / 9f))
                             }
                             Details({ focused }, state, now, Modifier.weight(1f).fillMaxHeight())
@@ -403,17 +389,13 @@ private fun SidePanels(
         ) {
             Text("Menu", style = MaterialTheme.typography.labelMedium, color = p.contentMuted, modifier = Modifier.padding(start = 12.dp, bottom = 4.dp))
             val id = state.categoryId
-            val live = id != VirtualCategories.FAVORITES && id != VirtualCategories.HISTORY
-            MenuItem(AppIcons.Live, ALL, live, panel == GuidePanel.MENU, Modifier.then(if (live) Modifier.focusRequester(menuFocus) else Modifier)) {
-                actions.selectCategory(null)
-                setPanel(GuidePanel.NONE)
-            }
             val fav = id == VirtualCategories.FAVORITES
-            MenuItem(AppIcons.Favorites, FAVORITES_NAME, fav, panel == GuidePanel.MENU, Modifier.then(if (fav) Modifier.focusRequester(menuFocus) else Modifier)) {
+            val hist = id == VirtualCategories.HISTORY
+            // Focus sur l'entrée active, sinon sur « Mes chaînes ».
+            MenuItem(AppIcons.Favorites, FAVORITES_NAME, fav, panel == GuidePanel.MENU, Modifier.then(if (!hist) Modifier.focusRequester(menuFocus) else Modifier)) {
                 actions.selectCategory(VirtualCategories.FAVORITES)
                 setPanel(GuidePanel.NONE)
             }
-            val hist = id == VirtualCategories.HISTORY
             MenuItem(AppIcons.History, HISTORY_NAME, hist, panel == GuidePanel.MENU, Modifier.then(if (hist) Modifier.focusRequester(menuFocus) else Modifier)) {
                 actions.selectCategory(VirtualCategories.HISTORY)
                 setPanel(GuidePanel.NONE)
@@ -497,66 +479,6 @@ private fun MenuItem(
         ) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
             Text(label, style = MaterialTheme.typography.labelLarge, color = Color.Unspecified, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-/**
- * Avant le choix d'une chaîne, à la place du mini lecteur : quelques chaînes de
- * « Mes chaînes ». OK lance l'aperçu.
- */
-@Composable
-private fun FavoritesStrip(
-    channels: List<LiveChannel>,
-    epg: EpgRepository,
-    now: Long,
-    enabled: Boolean,
-    onFocused: (GuideFocus) -> Unit,
-    onPlay: (LiveChannel) -> Unit,
-    modifier: Modifier,
-) {
-    val p = Glass.palette
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(FAVORITES_NAME, style = MaterialTheme.typography.labelLarge, color = p.contentMuted, modifier = Modifier.padding(start = 4.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)) {
-            items(channels, key = { it.key }) { channel ->
-                val programs by rememberPrograms(epg, channel)
-                val current = programs?.firstOrNull { it.end > now }
-                GlassClickable(
-                    onClick = { onPlay(channel) },
-                    focusedScale = 1.04f,
-                    focusedGlow = false,
-                    modifier = Modifier
-                        .width(150.dp)
-                        .fillMaxHeight()
-                        .focusProperties { canFocus = enabled }
-                        .onFocusChanged {
-                            if (it.isFocused) onFocused(GuideFocus(-1, channel, current, loaded = programs != null))
-                        },
-                ) {
-                    Column(
-                        Modifier.fillMaxSize().padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        ChannelLogo(channel, 72.dp, 44.dp)
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            channel.name,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.Unspecified,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            current?.title ?: " ",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = p.contentMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
         }
     }
 }

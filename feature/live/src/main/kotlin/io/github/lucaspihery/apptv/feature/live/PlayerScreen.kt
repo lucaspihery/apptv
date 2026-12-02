@@ -196,7 +196,6 @@ fun PlayerRoute(
                     },
                     toggleFavorite = viewModel::toggleFavorite,
                     selectCategory = viewModel::selectCategory,
-                    playChannel = viewModel::playChannel,
                     openSearch = onSearch,
                     logout = { viewModel.logout(onLoggedOut) },
                     reload = { viewModel.load(refresh = true) },
