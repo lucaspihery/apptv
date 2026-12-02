@@ -3,6 +3,7 @@ package io.github.lucaspihery.apptv.feature.live
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -390,6 +391,7 @@ private fun Content(
                         val requester = Modifier.focusRequester(channelFocus)
                         LazyColumn(
                             state = channelList,
+                            modifier = Modifier.throttleKeyRepeat(),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             contentPadding = PaddingValues(vertical = 4.dp, horizontal = 6.dp),
                         ) {
@@ -442,18 +444,23 @@ private fun HomeGuide(
     val windowStart = remember(now / SLOT_S) { windowStartOf(now) }
     val cursor = remember { GuideCursor(now) }
     var focused by remember { mutableStateOf<GuideFocus?>(null) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // Échelle calculée une fois pour toute la grille (pas une mesure par ligne).
+    val perSecond = metrics.perSecond(maxWidth)
     Column(Modifier.fillMaxSize()) {
         FocusedProgram({ focused }, now, Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp))
-        TimeRuler(windowStart, now, metrics)
+        TimeRuler(windowStart, now, metrics, perSecond)
         LazyColumn(
             state = listState,
             verticalArrangement = Arrangement.spacedBy(4.dp),
             contentPadding = PaddingValues(vertical = 4.dp),
+            modifier = Modifier.throttleKeyRepeat(),
         ) {
             itemsIndexed(state.channels, contentType = { _, _ -> "row" }) { index, channel ->
                 GuideRow(
                     index = index,
                     metrics = metrics,
+                    perSecond = perSecond,
                     channel = channel,
                     epg = epg,
                     windowStart = windowStart,
@@ -468,6 +475,7 @@ private fun HomeGuide(
                 )
             }
         }
+    }
     }
 }
 

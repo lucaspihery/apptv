@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -86,6 +87,9 @@ private val NUMBER_COLUMN = 34.dp
 /** Dimensions de la grille : largeur de la colonne des chaînes et durée affichée. */
 @Immutable
 internal class GuideMetrics(val channelColumn: Dp, val windowS: Long) {
+    /** Largeur d'une seconde dans une grille de largeur totale [gridWidth] (colonne des chaînes comprise). */
+    fun perSecond(gridWidth: Dp): Dp = (gridWidth - channelColumn).coerceAtLeast(1.dp) / windowS.toFloat()
+
     companion object {
         /** Guide plein écran : 2 h 30 à partir de la demi-heure en cours. */
         val FULL = GuideMetrics(252.dp, 150 * 60L)
@@ -159,8 +163,11 @@ fun GuideScreen(
                 when {
                     !state.ready -> Hint("Chargement…")
                     state.channels.isEmpty() -> Hint("Aucune chaîne dans cette liste. Gauche : catégories.")
-                    else -> Column(Modifier.fillMaxSize()) {
-                        TimeRuler(windowStart, now, metrics)
+                    else -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                        // Échelle calculée une fois pour toute la grille (pas une mesure par ligne).
+                        val perSecond = metrics.perSecond(maxWidth)
+                        Column(Modifier.fillMaxSize()) {
+                        TimeRuler(windowStart, now, metrics, perSecond)
                         LaunchedEffect(state.channels, categoriesOpen) {
                             if (categoriesOpen) return@LaunchedEffect
                             // La ligne visée n'existe qu'après la première mesure de la liste.
@@ -173,11 +180,13 @@ fun GuideScreen(
                             state = list,
                             verticalArrangement = Arrangement.spacedBy(ROW_GAP),
                             contentPadding = PaddingValues(vertical = 4.dp),
+                            modifier = Modifier.throttleKeyRepeat(),
                         ) {
                             itemsIndexed(state.channels, contentType = { _, _ -> "row" }) { index, channel ->
                                 GuideRow(
                                     index = index,
                                     metrics = metrics,
+                                    perSecond = perSecond,
                                     channel = channel,
                                     epg = epg,
                                     windowStart = windowStart,
@@ -193,6 +202,7 @@ fun GuideScreen(
                                     focusEnabled = !categoriesOpen,
                                 )
                             }
+                        }
                         }
                     }
                 }
@@ -444,7 +454,7 @@ private val dayFormat = SimpleDateFormat("EEE d MMM", Locale.FRANCE)
 private fun formatDay(seconds: Long): String = synchronized(dayFormat) { dayFormat.format(Date(seconds * 1000)) }
 
 @Composable
-internal fun TimeRuler(windowStart: Long, now: Long, metrics: GuideMetrics) {
+internal fun TimeRuler(windowStart: Long, now: Long, metrics: GuideMetrics, perSecond: Dp) {
     val p = Glass.palette
     val accent = p.accent.color
     Row(Modifier.fillMaxWidth().height(26.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -455,15 +465,14 @@ internal fun TimeRuler(windowStart: Long, now: Long, metrics: GuideMetrics) {
             maxLines = 1,
             modifier = Modifier.width(metrics.channelColumn).padding(start = 4.dp),
         )
-        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
-            val perSecond: Dp = maxWidth / metrics.windowS.toFloat()
+        Box(Modifier.weight(1f).fillMaxHeight()) {
             val slots = (metrics.windowS / SLOT_S).toInt()
             for (i in 0 until slots) {
                 Text(
                     formatTime(windowStart + i * SLOT_S),
                     style = MaterialTheme.typography.labelLarge,
                     color = p.contentMuted,
-                    modifier = Modifier.align(Alignment.CenterStart).offset(x = maxWidth * i / slots + 6.dp),
+                    modifier = Modifier.align(Alignment.CenterStart).offset(x = perSecond * (i * SLOT_S).toFloat() + 6.dp),
                 )
             }
             // Repère « maintenant » sur la règle, prolongé dans la grille par chaque ligne.
@@ -488,6 +497,8 @@ internal fun TimeRuler(windowStart: Long, now: Long, metrics: GuideMetrics) {
 internal fun GuideRow(
     index: Int,
     metrics: GuideMetrics,
+    /** Échelle de la grille, calculée par le parent (évite un BoxWithConstraints par ligne). */
+    perSecond: Dp,
     channel: LiveChannel,
     epg: EpgRepository,
     windowStart: Long,
@@ -585,8 +596,7 @@ internal fun GuideRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ChannelHeader(index, channel, playing, favorite, hasFocus, metrics.channelColumn)
-        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().padding(vertical = 2.dp)) {
-            val perSecond: Dp = maxWidth / metrics.windowS.toFloat()
+        Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 2.dp)) {
             // Ligne « maintenant », sous les cases pour ne pas barrer les titres.
             Box(
                 Modifier
@@ -701,5 +711,22 @@ private fun NoGuideCell(rowFocused: Boolean) {
             maxLines = 1,
             modifier = Modifier.padding(horizontal = 10.dp),
         )
+    }
+}
+
+/**
+ * Touche haut/bas maintenue : au plus une ligne toutes les [minIntervalMs] ms. Sans cela,
+ * les répétitions de la télécommande s'empilent plus vite que la TV ne compose les lignes,
+ * et la liste continue de défiler après le relâchement (latence ressentie).
+ */
+internal fun Modifier.throttleKeyRepeat(minIntervalMs: Long = 60L): Modifier = composed {
+    val last = remember { LongArray(1) }
+    onPreviewKeyEvent { e ->
+        if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        if (e.key != Key.DirectionUp && e.key != Key.DirectionDown) return@onPreviewKeyEvent false
+        val t = e.nativeKeyEvent.eventTime
+        if (e.nativeKeyEvent.repeatCount > 0 && t - last[0] < minIntervalMs) return@onPreviewKeyEvent true
+        last[0] = t
+        false
     }
 }
