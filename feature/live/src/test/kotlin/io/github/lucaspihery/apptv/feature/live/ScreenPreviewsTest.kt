@@ -210,7 +210,7 @@ class ScreenPreviewsTest {
         playingIndex = 1,
         favorites = setOf(channels[0].key, channels[2].key),
         ready = true,
-        categories = state().categories,
+        categories = state().categories.filter { it.id != null },
         categoryId = "c",
     )
 
