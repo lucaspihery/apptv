@@ -59,7 +59,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -151,7 +150,6 @@ private sealed interface GuideOverlay {
 }
 
 internal const val SLOT_S = 30 * 60L
-private val NUMBER_COLUMN = 34.dp
 
 /** Dimensions de la grille : largeur de la colonne des chaînes et durée affichée. */
 @Immutable
@@ -974,6 +972,25 @@ private fun Details(focused: () -> GuideFocus?, state: PlayerUiState, now: Long,
     ) {
         if (f == null) return@Column
         val program = f.program
+        val isPlaying = f.index >= 0 && f.index == state.playingIndex
+        // Nom de la chaîne au-dessus du titre (sauf s'il sert déjà de titre, faute de guide).
+        if (program != null || isPlaying) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (program != null) {
+                    Text(
+                        f.channel.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = p.accent.color,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                if (isPlaying) {
+                    QualityBadges(state.quality ?: remember(f.channel.name) { StreamQuality.fromName(f.channel.name) }, animate = true)
+                }
+            }
+        }
         Row(verticalAlignment = Alignment.Top) {
             Text(
                 program?.title ?: f.channel.name,
@@ -1012,32 +1029,6 @@ private fun Details(focused: () -> GuideFocus?, state: PlayerUiState, now: Long,
             Text(
                 "Aucune information de programme pour cette chaîne.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = p.contentMuted,
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                f.channel.number?.toString() ?: if (f.index >= 0) "${f.index + 1}" else "",
-                style = MaterialTheme.typography.labelLarge,
-                color = p.contentMuted,
-            )
-            Text(
-                f.channel.name,
-                style = MaterialTheme.typography.labelLarge,
-                color = p.content,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            val isPlaying = f.index >= 0 && f.index == state.playingIndex
-            if (isPlaying) {
-                QualityBadges(state.quality ?: remember(f.channel.name) { StreamQuality.fromName(f.channel.name) }, animate = true)
-            }
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (isPlaying) "OK : plein écran" else "OK : aperçu",
-                style = MaterialTheme.typography.labelMedium,
                 color = p.contentMuted,
             )
         }
@@ -1232,7 +1223,7 @@ internal fun GuideRow(
             .focusable(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ChannelHeader(index, channel, playing, favorite, hasFocus, metrics.channelColumn)
+        ChannelHeader(channel, playing, favorite, hasFocus, metrics.channelColumn)
         Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 2.dp)) {
             ProgramStrip(
                 programs = visible,
@@ -1271,21 +1262,14 @@ private fun FavoriteStar(color: Color, pop: Boolean) {
 }
 
 @Composable
-private fun ChannelHeader(index: Int, channel: LiveChannel, playing: Boolean, favorite: Boolean, rowFocused: Boolean, width: Dp) {
+private fun ChannelHeader(channel: LiveChannel, playing: Boolean, favorite: Boolean, rowFocused: Boolean, width: Dp) {
     val p = Glass.palette
     val accent = p.accent.color
     Row(
-        Modifier.width(width).padding(end = 10.dp),
+        Modifier.width(width).padding(start = 12.dp, end = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            "${channel.number ?: (index + 1)}",
-            style = MaterialTheme.typography.labelLarge,
-            color = if (rowFocused) accent else p.contentMuted,
-            maxLines = 1,
-            modifier = Modifier.width(NUMBER_COLUMN).padding(start = 4.dp),
-        )
         // Favori au dernier affichage : l'étoile ne « saute » que si elle vient d'être ajoutée.
         val wasFavorite = remember { BooleanArray(1) { favorite } }
         SideEffect { wasFavorite[0] = favorite }
