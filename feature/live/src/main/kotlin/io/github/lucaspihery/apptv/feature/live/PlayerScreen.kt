@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.tv.material3.MaterialTheme
@@ -71,7 +72,12 @@ private enum class PlayerMode { FULLSCREEN, GUIDE }
  * on arrive directement sur le guide.
  */
 @Composable
-fun PlayerRoute(onExit: () -> Unit, viewModel: PlayerViewModel = hiltViewModel()) {
+fun PlayerRoute(
+    onExit: () -> Unit,
+    onSearch: () -> Unit = {},
+    onLoggedOut: () -> Unit = {},
+    viewModel: PlayerViewModel = hiltViewModel(),
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val startedInGuide = !viewModel.autoplay
     var mode by rememberSaveable { mutableStateOf(if (startedInGuide) PlayerMode.GUIDE else PlayerMode.FULLSCREEN) }
@@ -79,10 +85,16 @@ fun PlayerRoute(onExit: () -> Unit, viewModel: PlayerViewModel = hiltViewModel()
     var openCategories by remember { mutableStateOf(false) }
     val activity = LocalContext.current as? Activity
     val fullscreen = mode == PlayerMode.FULLSCREEN
-    DisposableEffect(activity) {
+    val watching = state.channel != null
+    DisposableEffect(activity, watching) {
         val window = activity?.window
-        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (watching) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+    // Écran recouvert (recherche, autre appli) : flux coupé, relancé au retour.
+    LifecycleStartEffect(viewModel) {
+        viewModel.onStart()
+        onStopOrDispose { viewModel.onStop() }
     }
     // Fond de fenêtre vidé seulement en plein écran (SurfaceView sous la fenêtre).
     DisposableEffect(activity, fullscreen) {
@@ -184,8 +196,12 @@ fun PlayerRoute(onExit: () -> Unit, viewModel: PlayerViewModel = hiltViewModel()
                     },
                     toggleFavorite = viewModel::toggleFavorite,
                     selectCategory = viewModel::selectCategory,
+                    playChannel = viewModel::playChannel,
+                    openSearch = onSearch,
+                    logout = { viewModel.logout(onLoggedOut) },
+                    reload = { viewModel.load(refresh = true) },
                 ),
-                categoriesOpenAtStart = openCategories,
+                panelAtStart = if (openCategories) GuidePanel.CATEGORIES else GuidePanel.NONE,
             )
         }
     }

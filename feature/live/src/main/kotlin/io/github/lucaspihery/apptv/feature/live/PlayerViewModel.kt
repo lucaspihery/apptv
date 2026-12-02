@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.github.lucaspihery.apptv.core.data.account.AccountRepository
 import io.github.lucaspihery.apptv.core.data.core.CoreResult
 import io.github.lucaspihery.apptv.core.data.live.LiveCatalog
 import io.github.lucaspihery.apptv.core.data.live.LiveChannel
@@ -61,6 +62,10 @@ data class PlayerUiState(
     /** Panneau des catégories du guide (Mes chaînes, Historique, Toutes, puis les catégories). */
     val categories: List<CategoryItem> = emptyList(),
     val categoryId: String? = null,
+    /** Premières chaînes de « Mes chaînes », montrées avant le choix d'une chaîne. */
+    val favoriteChannels: List<LiveChannel> = emptyList(),
+    /** Catalogue indisponible (réseau…) : message affiché à la place de la grille. */
+    val loadError: String? = null,
 )
 
 /** Entrées du panneau des catégories, avec le nombre de chaînes. */
@@ -89,6 +94,7 @@ class PlayerViewModel @Inject constructor(
     private val favorites: FavoritesRepository,
     val epg: EpgRepository,
     private val history: WatchHistoryRepository,
+    private val accounts: AccountRepository,
 ) : ViewModel() {
 
     private var categoryId: String? = savedState.get<String>(ARG_CATEGORY)?.takeIf { it.isNotEmpty() }
@@ -97,6 +103,10 @@ class PlayerViewModel @Inject constructor(
     private var index: Int = savedState.get<Int>(ARG_INDEX) ?: -1
     private var channels: List<LiveChannel> = emptyList()
     private var catalog: LiveCatalog? = null
+    /** Chaînes par catégorie, calculé une fois (30 000 chaînes : pas de filtrage à chaque choix). */
+    private var byCategory: Map<String?, List<LiveChannel>> = emptyMap()
+    private var categoryJob: Job? = null
+    private var stopped = false
     private var tuneJob: Job? = null
     private var epgJob: Job? = null
     private var historyJob: Job? = null
@@ -140,21 +150,95 @@ class PlayerViewModel @Inject constructor(
     }
 
     init {
+        load()
         viewModelScope.launch {
-            val catalog = (live.catalog() as? CoreResult.Ok)?.value
+            favorites.favorites.collect { favs ->
+                val c = catalog
+                val favChannels = if (c == null) emptyList() else withContext(Dispatchers.Default) { favoritesOf(c, favs) }
+                _state.update { it.copy(favorites = favs, favoriteChannels = favChannels) }
+            }
+        }
+    }
+
+    /** Charge le catalogue (gardé en mémoire par le dépôt) ; [refresh] le redemande au serveur. */
+    fun load(refresh: Boolean = false) {
+        _state.update { it.copy(loadError = null) }
+        viewModelScope.launch {
+            val result = live.catalog(refresh)
+            val catalog = (result as? CoreResult.Ok)?.value
+            if (catalog == null) {
+                val message = (result as? CoreResult.Err)?.error?.liveMessage() ?: "Chaînes indisponibles."
+                _state.update { it.copy(ready = true, buffering = false, loadError = "$message OK pour réessayer.") }
+                return@launch
+            }
             this@PlayerViewModel.catalog = catalog
-            channels = catalog?.playlist(categoryId, favorites.favorites.first(), history.history.first()).orEmpty()
-            val categories = catalog?.let { c -> withContext(Dispatchers.Default) { categoryItems(c) } }.orEmpty()
-            _state.update { it.copy(channels = channels, ready = true, categories = categories, categoryId = categoryId) }
+            val favs = favorites.favorites.first()
+            val hist = history.history.first()
+            val (index0, categories, favChannels) = withContext(Dispatchers.Default) {
+                Triple(ChannelsViewModel.buildIndex(catalog).first, categoryItems(catalog), favoritesOf(catalog, favs))
+            }
+            byCategory = index0
+            channels = playlistOf(catalog, categoryId, favs, hist)
+            _state.update {
+                it.copy(
+                    channels = channels,
+                    ready = true,
+                    categories = categories,
+                    categoryId = categoryId,
+                    favoriteChannels = favChannels,
+                )
+            }
             when {
-                channels.isEmpty() -> _state.update { it.copy(buffering = false, error = "Chaîne introuvable.") }
+                channels.isEmpty() && autoplay -> _state.update { it.copy(buffering = false, error = "Chaîne introuvable.") }
                 autoplay -> tune(index.coerceIn(0, channels.lastIndex))
                 else -> _state.update { it.copy(buffering = false) }
             }
         }
-        viewModelScope.launch {
-            favorites.favorites.collect { favs -> _state.update { it.copy(favorites = favs) } }
+    }
+
+    private suspend fun playlistOf(c: LiveCatalog, id: String?, favs: Set<String>, hist: List<String>): List<LiveChannel> =
+        when (id) {
+            VirtualCategories.FAVORITES, VirtualCategories.HISTORY -> withContext(Dispatchers.Default) { c.playlist(id, favs, hist) }
+            else -> byCategory[id] ?: c.channelsOf(id)
         }
+
+    private fun favoritesOf(c: LiveCatalog, favs: Set<String>): List<LiveChannel> =
+        if (favs.isEmpty()) emptyList() else c.channels.asSequence().filter { it.key in favs }.take(MAX_FAVORITES_SHOWN).toList()
+
+    /** Écran principal, avant toute lecture : lance une chaîne de « Mes chaînes ». */
+    fun playChannel(channel: LiveChannel) {
+        val i = channels.indexOfFirst { it.key == channel.key }
+        if (i >= 0) {
+            tune(i)
+            return
+        }
+        // Absente de la liste affichée : on passe sur « Mes chaînes » pour pouvoir zapper dedans.
+        selectCategoryThen(VirtualCategories.FAVORITES) { list ->
+            val j = list.indexOfFirst { it.key == channel.key }
+            if (j >= 0) tune(j)
+        }
+    }
+
+    fun logout(onDone: () -> Unit) {
+        viewModelScope.launch {
+            player.stop()
+            accounts.logout()
+            onDone()
+        }
+    }
+
+    /** Écran caché (autre écran, appli en arrière-plan) : on coupe le flux (une connexion par compte chez beaucoup de fournisseurs). */
+    fun onStop() {
+        if (_state.value.channel == null) return
+        stopped = true
+        tuneJob?.cancel()
+        player.stop()
+    }
+
+    fun onStart() {
+        if (!stopped) return
+        stopped = false
+        retry()
     }
 
     /** Guide : lance la chaîne [i] dans le mini lecteur (rien si elle passe déjà). */
@@ -168,12 +252,13 @@ class PlayerViewModel @Inject constructor(
      * Panneau des catégories du guide : remplace la liste de zapping. La chaîne en cours
      * continue ; elle garde sa place si elle fait partie de la nouvelle liste.
      */
-    fun selectCategory(id: String?) {
+    fun selectCategory(id: String?) = selectCategoryThen(id) {}
+
+    private fun selectCategoryThen(id: String?, then: (List<LiveChannel>) -> Unit) {
         val c = catalog ?: return
-        viewModelScope.launch {
-            val list = withContext(Dispatchers.Default) {
-                c.playlist(id, favorites.favorites.first(), history.history.first())
-            }
+        categoryJob?.cancel()
+        categoryJob = viewModelScope.launch {
+            val list = playlistOf(c, id, favorites.favorites.first(), history.history.first())
             categoryId = id
             channels = list
             val playing = _state.value.channel
@@ -188,6 +273,7 @@ class PlayerViewModel @Inject constructor(
                     error = if (it.channel == null) null else it.error,
                 )
             }
+            then(list)
         }
     }
 
@@ -288,6 +374,7 @@ class PlayerViewModel @Inject constructor(
         const val ARG_INDEX = "index"
         private const val USER_AGENT = "apptv/0.1 (Android TV)"
         private const val HISTORY_AFTER_MS = 5_000L
+        private const val MAX_FAVORITES_SHOWN = 8
         private const val MEASURE_SETTLE_MS = 1_500L
         private const val MEASURE_WINDOW_MS = 3_000L
     }

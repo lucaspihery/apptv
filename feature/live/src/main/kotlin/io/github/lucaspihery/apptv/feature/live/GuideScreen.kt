@@ -1,6 +1,17 @@
 package io.github.lucaspihery.apptv.feature.live
 
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.IntOffset
+import androidx.tv.material3.Icon
+import io.github.lucaspihery.apptv.core.data.live.VirtualCategories
+import io.github.lucaspihery.apptv.core.designsystem.icon.AppIcons
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -79,6 +90,12 @@ class GuideActions(
     val toggleFavorite: (LiveChannel) -> Unit,
     /** Panneau des catégories (touche gauche) : change la liste affichée. */
     val selectCategory: (String?) -> Unit = {},
+    /** Chaîne de « Mes chaînes » choisie avant toute lecture. */
+    val playChannel: (LiveChannel) -> Unit = {},
+    val openSearch: () -> Unit = {},
+    val logout: () -> Unit = {},
+    /** Catalogue indisponible : OK pour le redemander. */
+    val reload: () -> Unit = {},
 )
 
 internal const val SLOT_S = 30 * 60L
@@ -105,7 +122,7 @@ private val ROW_HEIGHT = 44.dp
 private val ROW_GAP = 4.dp
 private val CELL_GAP = 3.dp
 private val CELL_SHAPE = RoundedCornerShape(6.dp)
-private val PREVIEW_HEIGHT = 162.dp
+private val PREVIEW_HEIGHT = 150.dp
 
 /** Ligne et programme sous le curseur (panneau d'informations du haut). */
 @Immutable
@@ -118,18 +135,34 @@ internal data class GuideFocus(val index: Int, val channel: LiveChannel, val pro
  */
 internal class GuideCursor(var time: Long)
 
+/** Panneaux de gauche : aucun, catégories, ou catégories + menu (Toutes, Mes chaînes…). */
+internal object GuidePanel {
+    const val NONE = 0
+    const val CATEGORIES = 1
+    const val MENU = 2
+}
+
+private val MENU_WIDTH = 200.dp
+private val CATEGORIES_WIDTH = 270.dp
+private const val PANEL_ANIM_MS = 220
+private const val CATEGORY_SETTLE_MS = 300L
+
 /**
- * Guide des programmes avec mini lecteur : aperçu vidéo en haut à gauche, informations du
- * programme sous le curseur en haut à droite, grille horaire en dessous avec la ligne
- * « maintenant ».
+ * Écran principal : le guide des programmes, avec le nom de l'appli en haut à gauche et les
+ * boutons (recherche, paramètres, compte) en haut à droite. En dessous : mini lecteur (ou,
+ * tant qu'aucune chaîne n'est lancée, quelques chaînes de « Mes chaînes ») et informations du
+ * programme sous le curseur, puis la grille horaire avec la ligne « maintenant ».
+ *
+ * Gauche au premier programme : tout le guide glisse vers la droite et les catégories
+ * apparaissent ; gauche à nouveau : le menu (Toutes, Mes chaînes, Historique, Recherche).
+ * Droite ou retour referment un niveau. Seul un décalage horizontal est animé (phase de
+ * placement, ni recomposition ni flou), ce qui reste fluide sur une TV modeste.
  *
  * Une seule zone focalisable par chaîne (et non une par programme) : gauche / droite
- * déplacent le curseur entre les programmes de la ligne sans changer le focus, ce qui reste
- * fluide et ne perd jamais le focus quand le guide arrive. OK lance l'aperçu, OK à nouveau
- * passe en plein écran. Appui long : « Mes chaînes ».
+ * déplacent le curseur entre les programmes de la ligne sans changer le focus. OK lance
+ * l'aperçu, OK à nouveau passe en plein écran. Appui long : « Mes chaînes ».
  *
- * Guide manquant : une seule case discrète par ligne (pas de « pas d'information » répété
- * à chaque demi-heure), et le panneau du haut montre la chaîne.
+ * Guide manquant : une seule case discrète par ligne, et le panneau du haut montre la chaîne.
  */
 @Composable
 fun GuideScreen(
@@ -137,172 +170,288 @@ fun GuideScreen(
     epg: EpgRepository,
     preview: @Composable (Modifier) -> Unit,
     actions: GuideActions,
-    categoriesOpenAtStart: Boolean = false,
+    panelAtStart: Int = GuidePanel.NONE,
 ) {
     val metrics = GuideMetrics.FULL
     val now by rememberNowSeconds()
     val windowStart = remember(now / SLOT_S) { windowStartOf(now) }
     var focused by remember { mutableStateOf<GuideFocus?>(null) }
     val cursor = remember { GuideCursor(now) }
-    var categoriesOpen by remember { mutableStateOf(categoriesOpenAtStart) }
-    // Ligne à focaliser : la chaîne en lecture, recalculée quand la liste change (catégorie).
-    val initialRow = remember(state.ready, state.channels) { state.playingIndex.coerceAtLeast(0) }
-    val initialFocus = remember { FocusRequester() }
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = (initialRow - 2).coerceAtLeast(0))
+    var panel by remember { mutableIntStateOf(panelAtStart) }
+    var sheet by remember { mutableStateOf(Sheet.NONE) }
+    // Ligne qui reprend le focus : la chaîne en lecture, ou celle d'où l'on a ouvert les panneaux.
+    var focusRow by remember(state.ready, state.channels) { mutableIntStateOf(state.playingIndex.coerceAtLeast(0)) }
+    val rowFocus = remember { FocusRequester() }
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = (focusRow - 2).coerceAtLeast(0))
     LaunchedEffect(state.channels) {
-        if (state.channels.isNotEmpty()) list.scrollToItem((initialRow - 2).coerceAtLeast(0))
+        if (state.channels.isNotEmpty() && focusRow !in list.layoutInfo.visibleItemsInfo.map { it.index }) {
+            list.scrollToItem((focusRow - 2).coerceAtLeast(0))
+        }
     }
+    LaunchedEffect(panel, sheet, state.channels) {
+        if (panel != GuidePanel.NONE || sheet != Sheet.NONE) return@LaunchedEffect
+        // La ligne visée n'existe qu'après la première mesure de la liste.
+        repeat(3) {
+            withFrameNanos { }
+            if (runCatching { rowFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+    val shift by animateDpAsState(
+        targetValue = when (panel) {
+            GuidePanel.NONE -> 0.dp
+            GuidePanel.CATEGORIES -> CATEGORIES_WIDTH
+            else -> CATEGORIES_WIDTH + MENU_WIDTH
+        },
+        animationSpec = tween(PANEL_ANIM_MS),
+        label = "panneaux",
+    )
 
     GlassBackground {
-        Column(Modifier.fillMaxSize().overscanPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth().height(PREVIEW_HEIGHT), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                PreviewFrame(state, preview, Modifier.fillMaxHeight().aspectRatio(16f / 9f))
-                Details({ focused }, state, now, Modifier.weight(1f).fillMaxHeight())
-            }
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-                when {
-                    !state.ready -> Hint("Chargement…")
-                    state.channels.isEmpty() -> Hint("Aucune chaîne dans cette liste. Gauche : catégories.")
-                    else -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                        // Échelle calculée une fois pour toute la grille (pas une mesure par ligne).
-                        val perSecond = metrics.perSecond(maxWidth)
-                        Column(Modifier.fillMaxSize()) {
-                        TimeRuler(windowStart, now, metrics, perSecond)
-                        LaunchedEffect(state.channels, categoriesOpen) {
-                            if (categoriesOpen) return@LaunchedEffect
-                            // La ligne visée n'existe qu'après la première mesure de la liste.
-                            repeat(3) {
-                                withFrameNanos { }
-                                if (runCatching { initialFocus.requestFocus() }.isSuccess) return@LaunchedEffect
-                            }
-                        }
-                        LazyColumn(
-                            state = list,
-                            verticalArrangement = Arrangement.spacedBy(ROW_GAP),
-                            contentPadding = PaddingValues(vertical = 4.dp),
-                            modifier = Modifier.throttleKeyRepeat(),
-                        ) {
-                            itemsIndexed(state.channels, contentType = { _, _ -> "row" }) { index, channel ->
-                                GuideRow(
-                                    index = index,
-                                    metrics = metrics,
-                                    perSecond = perSecond,
-                                    channel = channel,
+        Column(Modifier.fillMaxSize().overscanPadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            TopBar(
+                searchSelected = false,
+                sheet = sheet,
+                onSearch = actions.openSearch,
+                onSettings = { sheet = if (sheet == Sheet.SETTINGS) Sheet.NONE else Sheet.SETTINGS },
+                onAccount = { sheet = if (sheet == Sheet.ACCOUNT) Sheet.NONE else Sheet.ACCOUNT },
+            )
+            Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
+                if (sheet != Sheet.NONE) {
+                    SheetPanel(sheet, actions.logout, close = { sheet = Sheet.NONE })
+                } else {
+                    SidePanels(
+                        state = state,
+                        panel = panel,
+                        setPanel = { panel = it },
+                        actions = actions,
+                        modifier = Modifier
+                            .offset { IntOffset((shift - CATEGORIES_WIDTH - MENU_WIDTH).roundToPx(), 0) }
+                            .width(CATEGORIES_WIDTH + MENU_WIDTH)
+                            .fillMaxHeight(),
+                    )
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .offset { IntOffset(shift.roundToPx(), 0) },
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth().height(PREVIEW_HEIGHT), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                            val favorites = state.favoriteChannels
+                            if (state.channel == null && favorites.isNotEmpty()) {
+                                FavoritesStrip(
+                                    channels = favorites,
                                     epg = epg,
-                                    windowStart = windowStart,
                                     now = now,
-                                    cursor = cursor,
-                                    playing = index == state.playingIndex,
-                                    favorite = channel.key in state.favorites,
-                                    modifier = if (index == initialRow) Modifier.focusRequester(initialFocus) else Modifier,
+                                    enabled = panel == GuidePanel.NONE,
                                     onFocused = { focused = it },
-                                    onClick = { actions.select(index) },
-                                    onLongClick = { actions.toggleFavorite(channel) },
-                                    onLeftEdge = { categoriesOpen = true },
-                                    focusEnabled = !categoriesOpen,
+                                    onPlay = actions.playChannel,
+                                    modifier = Modifier.weight(1.3f).fillMaxHeight(),
                                 )
+                            } else {
+                                PreviewFrame(state, preview, Modifier.fillMaxHeight().aspectRatio(16f / 9f))
                             }
+                            Details({ focused }, state, now, Modifier.weight(1f).fillMaxHeight())
                         }
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            when {
+                                !state.ready -> Hint("Chargement…")
+                                state.loadError != null -> EmptyList(state.loadError, onOk = actions.reload) { panel = GuidePanel.CATEGORIES }
+                                state.channels.isEmpty() -> EmptyList("Aucune chaîne dans cette liste. Gauche : catégories.", onOk = {}) {
+                                    panel = GuidePanel.CATEGORIES
+                                }
+                                else -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                                    // Échelle calculée une fois pour toute la grille (pas une mesure par ligne).
+                                    val perSecond = metrics.perSecond(maxWidth)
+                                    Column(Modifier.fillMaxSize()) {
+                                        TimeRuler(windowStart, now, metrics, perSecond)
+                                        LazyColumn(
+                                            state = list,
+                                            verticalArrangement = Arrangement.spacedBy(ROW_GAP),
+                                            contentPadding = PaddingValues(vertical = 4.dp),
+                                            modifier = Modifier.throttleKeyRepeat(),
+                                        ) {
+                                            itemsIndexed(state.channels, contentType = { _, _ -> "row" }) { index, channel ->
+                                                GuideRow(
+                                                    index = index,
+                                                    metrics = metrics,
+                                                    perSecond = perSecond,
+                                                    channel = channel,
+                                                    epg = epg,
+                                                    windowStart = windowStart,
+                                                    now = now,
+                                                    cursor = cursor,
+                                                    playing = index == state.playingIndex,
+                                                    favorite = channel.key in state.favorites,
+                                                    modifier = if (index == focusRow) Modifier.focusRequester(rowFocus) else Modifier,
+                                                    onFocused = { focused = it },
+                                                    onClick = { actions.select(index) },
+                                                    onLongClick = { actions.toggleFavorite(channel) },
+                                                    onLeftEdge = {
+                                                        focusRow = index
+                                                        panel = GuidePanel.CATEGORIES
+                                                    },
+                                                    focusEnabled = panel == GuidePanel.NONE,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                // Liste vide : la touche gauche doit quand même ouvrir les catégories.
-                if (state.ready && state.channels.isEmpty() && !categoriesOpen) {
-                    val empty = remember { FocusRequester() }
-                    LaunchedEffect(Unit) { runCatching { empty.requestFocus() } }
-                    Box(
-                        Modifier
-                            .size(1.dp)
-                            .focusRequester(empty)
-                            .onPreviewKeyEvent { e ->
-                                if (e.key == Key.DirectionLeft && e.type == KeyEventType.KeyDown) {
-                                    categoriesOpen = true
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            .focusable(),
-                    )
-                }
             }
-        }
-        if (categoriesOpen) {
-            CategoriesPanel(
-                categories = state.categories,
-                selectedId = state.categoryId,
-                onSelect = { id ->
-                    categoriesOpen = false
-                    actions.selectCategory(id)
-                },
-                onClose = { categoriesOpen = false },
-            )
         }
     }
 }
 
+/** Liste vide : rien à focaliser, mais gauche doit quand même ouvrir les catégories. */
+@Composable
+private fun EmptyList(text: String, onOk: () -> Unit, openCategories: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .focusRequester(focus)
+            .onPreviewKeyEvent { e ->
+                when {
+                    e.type != KeyEventType.KeyDown -> false
+                    e.key == Key.DirectionLeft -> {
+                        openCategories()
+                        true
+                    }
+                    e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter -> {
+                        onOk()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable(),
+    ) {
+        Hint(text)
+    }
+}
+
 /**
- * Panneau des catégories, par-dessus la gauche du guide (touche gauche, comme sur les
- * lecteurs IPTV courants). OK : afficher la catégorie. Droite ou retour : fermer.
- * Aplat sombre opaque, pas de flou (la vidéo continue dans le mini lecteur).
+ * Menu et catégories, cachés à gauche de l'écran et révélés par le glissement du guide.
+ * Parcourir les catégories met à jour la grille après un court arrêt ; OK la sélectionne et
+ * revient à la grille. Gauche dans les catégories : le menu.
  */
 @Composable
-private fun CategoriesPanel(
-    categories: List<CategoryItem>,
-    selectedId: String?,
-    onSelect: (String?) -> Unit,
-    onClose: () -> Unit,
+private fun SidePanels(
+    state: PlayerUiState,
+    panel: Int,
+    setPanel: (Int) -> Unit,
+    actions: GuideActions,
+    modifier: Modifier,
 ) {
     val p = Glass.palette
-    val focus = remember { FocusRequester() }
-    val selectedIndex = remember(categories, selectedId) { categories.indexOfFirst { it.id == selectedId }.coerceAtLeast(0) }
+    val categoryFocus = remember { FocusRequester() }
+    val menuFocus = remember { FocusRequester() }
+    val categories = state.categories
+    val selectedIndex = remember(categories, state.categoryId) {
+        categories.indexOfFirst { it.id == state.categoryId }.coerceAtLeast(0)
+    }
     val list = rememberLazyListState(initialFirstVisibleItemIndex = (selectedIndex - 3).coerceAtLeast(0))
-    LaunchedEffect(Unit) {
+    var browsed by remember { mutableStateOf<CategoryItem?>(null) }
+    LaunchedEffect(browsed) {
+        val c = browsed ?: return@LaunchedEffect
+        delay(CATEGORY_SETTLE_MS)
+        if (c.id != state.categoryId) actions.selectCategory(c.id)
+    }
+    LaunchedEffect(panel) {
+        val target = when (panel) {
+            GuidePanel.CATEGORIES -> categoryFocus
+            GuidePanel.MENU -> menuFocus
+            else -> return@LaunchedEffect
+        }
+        if (panel == GuidePanel.CATEGORIES && selectedIndex !in list.layoutInfo.visibleItemsInfo.map { it.index }) {
+            list.scrollToItem((selectedIndex - 3).coerceAtLeast(0))
+        }
         repeat(3) {
             withFrameNanos { }
-            if (runCatching { focus.requestFocus() }.isSuccess) return@LaunchedEffect
+            if (runCatching { target.requestFocus() }.isSuccess) return@LaunchedEffect
         }
     }
-    Row(Modifier.fillMaxSize()) {
+    fun keys(e: androidx.compose.ui.input.key.KeyEvent, level: Int): Boolean = when (e.key) {
+        Key.Back -> {
+            if (e.type == KeyEventType.KeyUp) setPanel(level - 1)
+            true
+        }
+        Key.DirectionRight -> {
+            if (e.type == KeyEventType.KeyDown) setPanel(level - 1)
+            true
+        }
+        Key.DirectionLeft -> {
+            if (e.type == KeyEventType.KeyDown && level < GuidePanel.MENU) setPanel(level + 1)
+            true
+        }
+        else -> false
+    }
+
+    Row(modifier) {
+        // Menu : entrées principales, avec libellé.
         Column(
             Modifier
-                .width(340.dp)
+                .width(MENU_WIDTH)
                 .fillMaxHeight()
-                .background(Color(0xF20B0F1A))
-                .padding(start = 48.dp, end = 16.dp, top = 27.dp, bottom = 27.dp)
-                .onPreviewKeyEvent { e ->
-                    when {
-                        e.key == Key.Back -> {
-                            if (e.type == KeyEventType.KeyUp) onClose()
-                            true
-                        }
-                        e.key == Key.DirectionRight && e.type == KeyEventType.KeyDown -> {
-                            onClose()
-                            true
-                        }
-                        e.key == Key.DirectionLeft -> true
-                        else -> false
-                    }
-                },
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(end = 12.dp)
+                .onPreviewKeyEvent { keys(it, GuidePanel.MENU) },
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text("Catégories", style = MaterialTheme.typography.titleLarge, color = p.content, modifier = Modifier.padding(start = 10.dp))
+            Text("Menu", style = MaterialTheme.typography.labelMedium, color = p.contentMuted, modifier = Modifier.padding(start = 12.dp, bottom = 4.dp))
+            val id = state.categoryId
+            val live = id != VirtualCategories.FAVORITES && id != VirtualCategories.HISTORY
+            MenuItem(AppIcons.Live, ALL, live, panel == GuidePanel.MENU, Modifier.then(if (live) Modifier.focusRequester(menuFocus) else Modifier)) {
+                actions.selectCategory(null)
+                setPanel(GuidePanel.NONE)
+            }
+            val fav = id == VirtualCategories.FAVORITES
+            MenuItem(AppIcons.Favorites, FAVORITES_NAME, fav, panel == GuidePanel.MENU, Modifier.then(if (fav) Modifier.focusRequester(menuFocus) else Modifier)) {
+                actions.selectCategory(VirtualCategories.FAVORITES)
+                setPanel(GuidePanel.NONE)
+            }
+            val hist = id == VirtualCategories.HISTORY
+            MenuItem(AppIcons.History, HISTORY_NAME, hist, panel == GuidePanel.MENU, Modifier.then(if (hist) Modifier.focusRequester(menuFocus) else Modifier)) {
+                actions.selectCategory(VirtualCategories.HISTORY)
+                setPanel(GuidePanel.NONE)
+            }
+            MenuItem(AppIcons.Search, "Recherche", false, panel == GuidePanel.MENU, Modifier, actions.openSearch)
+        }
+        // Catégories.
+        Column(
+            Modifier
+                .width(CATEGORIES_WIDTH)
+                .fillMaxHeight()
+                .padding(end = 16.dp)
+                .onPreviewKeyEvent { keys(it, GuidePanel.CATEGORIES) },
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text("Catégories", style = MaterialTheme.typography.labelMedium, color = p.contentMuted, modifier = Modifier.padding(start = 12.dp, bottom = 4.dp))
             LazyColumn(
                 state = list,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
-                contentPadding = PaddingValues(vertical = 4.dp),
+                contentPadding = PaddingValues(vertical = 2.dp, horizontal = 2.dp),
+                modifier = Modifier.throttleKeyRepeat(),
             ) {
                 itemsIndexed(categories, key = { _, c -> c.id ?: "@all" }) { i, c ->
                     GlassClickable(
-                        onClick = { onSelect(c.id) },
-                        selected = c.id == selectedId,
+                        onClick = {
+                            if (c.id != state.categoryId) actions.selectCategory(c.id)
+                            setPanel(GuidePanel.NONE)
+                        },
+                        selected = c.id == state.categoryId,
                         focusedScale = 1.02f,
                         focusedGlow = false,
                         quiet = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag(GuideTags.CATEGORY)
-                            .then(if (i == selectedIndex) Modifier.focusRequester(focus) else Modifier),
+                            .focusProperties { canFocus = panel == GuidePanel.CATEGORIES }
+                            .onFocusChanged { if (it.isFocused) browsed = c }
+                            .then(if (i == selectedIndex) Modifier.focusRequester(categoryFocus) else Modifier),
                     ) {
                         Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -321,8 +470,94 @@ private fun CategoriesPanel(
                 }
             }
         }
-        // Le reste reste visible, assombri.
-        Box(Modifier.weight(1f).fillMaxHeight().background(Color.Black.copy(alpha = 0.35f)))
+    }
+}
+
+@Composable
+private fun MenuItem(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    GlassClickable(
+        onClick = onClick,
+        selected = selected,
+        focusedScale = 1.02f,
+        focusedGlow = false,
+        quiet = true,
+        modifier = modifier.fillMaxWidth().focusProperties { canFocus = enabled },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, color = Color.Unspecified, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/**
+ * Avant le choix d'une chaîne, à la place du mini lecteur : quelques chaînes de
+ * « Mes chaînes ». OK lance l'aperçu.
+ */
+@Composable
+private fun FavoritesStrip(
+    channels: List<LiveChannel>,
+    epg: EpgRepository,
+    now: Long,
+    enabled: Boolean,
+    onFocused: (GuideFocus) -> Unit,
+    onPlay: (LiveChannel) -> Unit,
+    modifier: Modifier,
+) {
+    val p = Glass.palette
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(FAVORITES_NAME, style = MaterialTheme.typography.labelLarge, color = p.contentMuted, modifier = Modifier.padding(start = 4.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp)) {
+            items(channels, key = { it.key }) { channel ->
+                val programs by rememberPrograms(epg, channel)
+                val current = programs?.firstOrNull { it.end > now }
+                GlassClickable(
+                    onClick = { onPlay(channel) },
+                    focusedScale = 1.04f,
+                    focusedGlow = false,
+                    modifier = Modifier
+                        .width(150.dp)
+                        .fillMaxHeight()
+                        .focusProperties { canFocus = enabled }
+                        .onFocusChanged {
+                            if (it.isFocused) onFocused(GuideFocus(-1, channel, current, loaded = programs != null))
+                        },
+                ) {
+                    Column(
+                        Modifier.fillMaxSize().padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        ChannelLogo(channel, 72.dp, 44.dp)
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            channel.name,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.Unspecified,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            current?.title ?: " ",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.contentMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -398,7 +633,7 @@ private fun Details(focused: () -> GuideFocus?, state: PlayerUiState, now: Long,
                     it,
                     style = MaterialTheme.typography.bodyMedium,
                     color = p.contentMuted,
-                    maxLines = 3,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -412,7 +647,7 @@ private fun Details(focused: () -> GuideFocus?, state: PlayerUiState, now: Long,
         Spacer(Modifier.weight(1f))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                "${f.channel.number ?: (f.index + 1)}",
+                f.channel.number?.toString() ?: if (f.index >= 0) "${f.index + 1}" else "",
                 style = MaterialTheme.typography.labelLarge,
                 color = p.contentMuted,
             )
@@ -424,12 +659,13 @@ private fun Details(focused: () -> GuideFocus?, state: PlayerUiState, now: Long,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (f.index == state.playingIndex) {
+            val isPlaying = f.index >= 0 && f.index == state.playingIndex
+            if (isPlaying) {
                 QualityBadges(state.quality ?: remember(f.channel.name) { StreamQuality.fromName(f.channel.name) })
             }
             Spacer(Modifier.weight(1f))
             Text(
-                if (f.index == state.playingIndex) "OK : plein écran" else "OK : aperçu",
+                if (isPlaying) "OK : plein écran" else "OK : aperçu",
                 style = MaterialTheme.typography.labelMedium,
                 color = p.contentMuted,
             )

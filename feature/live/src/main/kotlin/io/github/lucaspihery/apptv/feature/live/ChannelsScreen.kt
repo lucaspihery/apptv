@@ -27,6 +27,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,9 +93,18 @@ fun ChannelsRoute(
     onPlay: (categoryId: String?, index: Int) -> Unit,
     onOpenGuide: (categoryId: String?) -> Unit,
     onLoggedOut: () -> Unit,
+    /** Ouvert depuis le bouton Recherche de l'écran principal. */
+    startInSearch: Boolean = false,
     viewModel: ChannelsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var searchOpened by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(state.loading) {
+        if (startInSearch && !searchOpened && !state.loading && state.error == null) {
+            searchOpened = true
+            viewModel.selectCategory(SEARCH)
+        }
+    }
     ChannelsScreen(
         state = state,
         epg = viewModel.epg,
@@ -131,7 +141,7 @@ class ChannelsActions(
 )
 
 /** Panneau ouvert depuis les boutons en haut à droite. */
-private enum class Sheet { NONE, ACCOUNT, SETTINGS }
+internal enum class Sheet { NONE, ACCOUNT, SETTINGS }
 
 /**
  * Menu principal : nom de l'appli en haut à gauche, Recherche / Paramètres / Compte en haut
@@ -172,7 +182,7 @@ fun ChannelsScreen(state: ChannelsUiState, epg: EpgRepository, actions: Channels
 }
 
 @Composable
-private fun TopBar(
+internal fun TopBar(
     searchSelected: Boolean,
     sheet: Sheet,
     onSearch: () -> Unit,
@@ -206,7 +216,7 @@ private fun TopBar(
 
 /** Bouton rond à icône (barre du haut et rail latéral). */
 @Composable
-private fun RoundIconButton(
+internal fun RoundIconButton(
     icon: ImageVector,
     label: String,
     selected: Boolean,
@@ -514,7 +524,7 @@ private fun FocusedProgram(focused: () -> GuideFocus?, now: Long, modifier: Modi
 
 /** Panneau « Compte » ou « Paramètres ». Retour le ferme. */
 @Composable
-private fun SheetPanel(sheet: Sheet, onLogout: () -> Unit, close: () -> Unit) {
+internal fun SheetPanel(sheet: Sheet, onLogout: () -> Unit, close: () -> Unit) {
     val p = Glass.palette
     val focus = remember { FocusRequester() }
     LaunchedEffect(sheet) { runCatching { focus.requestFocus() } }

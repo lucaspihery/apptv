@@ -167,11 +167,37 @@ class ScreenPreviewsTest {
                     epg,
                     { Box(it.background(Color(0xFF2A2F3A))) },
                     GuideActions({}, {}),
-                    categoriesOpenAtStart = true,
+                    panelAtStart = GuidePanel.CATEGORIES,
                 )
             }
         }
         shoot("8-guide-categories")
+    }
+
+    @Test
+    fun guide_menu() {
+        compose.setContent {
+            ApptvTheme {
+                GuideScreen(
+                    guideState(),
+                    epg,
+                    { Box(it.background(Color(0xFF2A2F3A))) },
+                    GuideActions({}, {}),
+                    panelAtStart = GuidePanel.MENU,
+                )
+            }
+        }
+        shoot("9-guide-menu")
+    }
+
+    @Test
+    fun accueil_sans_chaine_lancee() {
+        // Au lancement, avant de choisir une chaîne : « Mes chaînes » à la place du mini lecteur.
+        val start = guideState().copy(channel = null, playingIndex = -1, quality = null, favoriteChannels = channels.take(5))
+        compose.setContent {
+            ApptvTheme { GuideScreen(start, epg, { Box(it) }, GuideActions({}, {})) }
+        }
+        shoot("10-accueil-mes-chaines")
     }
 
     private fun guideState() = PlayerUiState(
