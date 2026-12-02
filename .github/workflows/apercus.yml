@@ -1,0 +1,64 @@
+name: Aperçus
+
+# Rend les captures et les GIF du README (Robolectric + Roborazzi, pas d'émulateur) et les
+# enregistre dans docs/apercus/ par un commit sur la branche. Jamais sur main : lancer ce
+# workflow à la main sur une branche, ou pousser une modification des écrans sur une branche.
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - "feature/live/src/**"
+      - "core/designsystem/src/**"
+      - ".github/workflows/apercus.yml"
+      - ".github/scripts/apercus.sh"
+
+concurrency:
+  group: apercus-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  apercus:
+    name: Captures et GIF
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Toolchain Rust + cibles Android
+        working-directory: rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          cache-bin: true
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+      - name: NDK
+        run: echo "ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME}" >> "$GITHUB_ENV"
+      - name: Rendu des écrans et des animations
+        run: >
+          ./gradlew :feature:live:testDebugUnitTest -Papptv.abis=x86_64
+          --tests '*ScreenPreviewsTest' --tests '*ScreenAnimationsTest' --stacktrace
+      - name: ffmpeg
+        run: command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+      - name: Images et GIF du README
+        run: bash .github/scripts/apercus.sh feature/live/build/previews docs/apercus
+      - name: Commit sur la branche
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/apercus
+          if git diff --cached --quiet; then
+            echo "Aperçus inchangés."
+          else
+            git commit -m "Aperçus du README régénérés par la CI"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
