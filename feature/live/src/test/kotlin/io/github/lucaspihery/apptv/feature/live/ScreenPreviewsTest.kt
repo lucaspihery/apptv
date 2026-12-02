@@ -98,18 +98,7 @@ class ScreenPreviewsTest {
         roborazziOptions = RoborazziOptions(taskType = RoborazziTaskType.Record),
     )
 
-    @Test
-    fun liste_des_chaines() {
-        compose.setContent { ApptvTheme { ChannelsScreen(state(), epg, actions) } }
-        shoot("1-liste-des-chaines")
-    }
 
-    @Test
-    fun mes_chaines() {
-        val favs = listOf(channels[0], channels[2], channels[4])
-        compose.setContent { ApptvTheme { ChannelsScreen(state(VirtualCategories.FAVORITES, favs), epg, actions) } }
-        shoot("2-mes-chaines")
-    }
 
     @Test
     fun recherche() {
@@ -118,12 +107,6 @@ class ScreenPreviewsTest {
         shoot("3-recherche")
     }
 
-    @Test
-    fun historique() {
-        val recent = listOf(channels[3], channels[0], channels[2], channels[1])
-        compose.setContent { ApptvTheme { ChannelsScreen(state(VirtualCategories.HISTORY, recent), epg, actions) } }
-        shoot("6-historique")
-    }
 
     @Test
     fun guide_tv() {

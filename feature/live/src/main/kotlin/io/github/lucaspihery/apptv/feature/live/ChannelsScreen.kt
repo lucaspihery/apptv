@@ -315,6 +315,9 @@ private fun Content(
     }
 
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        // Recherche (seul usage de cet écran depuis que le guide est l'écran principal) :
+        // ni rail ni catégories, juste la barre du haut, le champ et les résultats.
+        if (categoryId != SEARCH) {
         SideRail(state, actions, channelFocus)
         Box(Modifier.width(if (state.hasGuide) 200.dp else 240.dp).fillMaxHeight()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -350,6 +353,7 @@ private fun Content(
                 .padding(vertical = 8.dp)
                 .background(Color.White.copy(alpha = 0.10f)),
         )
+        }
         Box(Modifier.weight(1f).fillMaxHeight()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
