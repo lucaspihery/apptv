@@ -20,7 +20,7 @@ même sur une TV qui a peu de mémoire.
 [![Dernier commit](https://img.shields.io/github/last-commit/lucaspihery/apptv?label=dernier%20commit)](https://github.com/lucaspihery/apptv/commits/main)
 [![PR](https://img.shields.io/github/issues-pr/lucaspihery/apptv?label=PR%20ouvertes)](https://github.com/lucaspihery/apptv/pulls)
 
-<img src="docs/apercus/menu-principal.jpg" alt="Menu principal d'AppTV : catégories à gauche, chaînes avec programme en cours et pastilles de qualité à droite" width="860">
+<img src="docs/apercus/ecran-principal.jpg" alt="Écran principal d'AppTV : mini lecteur et programme sous le curseur en haut, guide des programmes par chaîne en dessous" width="860">
 
 </div>
 
@@ -32,31 +32,66 @@ même sur une TV qui a peu de mémoire.
 
 | | |
 |---|---|
-| 🔐 **Connexion Xtream** | Identifiants stockés chiffrés (AES-256-GCM, clé Android Keystore non exportable). Jamais de mot de passe ni d'URL de lecture dans les journaux. |
-| 🗂️ **Chaînes par catégories** | Listes virtualisées, fluides même avec des dizaines de milliers de chaînes. |
-| ▶️ **Lecture plein écran** | Media3 ExoPlayer sur `SurfaceView` : résolution native, HDR, changement de fréquence d'affichage. |
-| ⏭️ **Zapping** | Chaîne suivante / précédente à la télécommande, avec bandeau d'information. |
-| 🗓️ **Guide TV** | Programme en cours et suivant sur chaque chaîne, avec barre de progression, et grille horaire. |
-| ⭐ **Mes chaînes** | Favoris accessibles en un clic depuis le menu. |
+| 🗓️ **Le guide comme écran principal** | Grille des programmes sur 2 h 30 avec la ligne « maintenant », et en haut le programme sous le curseur (horaires, progression, résumé). |
+| 📺 **Mini lecteur** | OK sur une chaîne : aperçu en direct dans le guide ; OK à nouveau : plein écran, le mini lecteur s'agrandit jusqu'à l'écran. |
+| ⏭️ **Zapping sans écran noir** | Logo et nom de la chaîne pendant le chargement, bandeau d'information en plein écran. |
+| 🗂️ **Catégories et menu à gauche** | Touche gauche : le guide glisse et les catégories apparaissent, encore gauche : le menu (Mes chaînes, Historique, Recherche). |
+| ⭐ **Mes chaînes** | Appui long pour ajouter une chaîne, ordre modifiable à la télécommande. |
+| 🙈 **Catégories masquables** | Appui long sur une catégorie pour la cacher (et la retrouver grisée si besoin). |
+| 📝 **Fiche programme** | OK sur un programme à venir : horaires, durée et résumé. |
 | 🔎 **Recherche** | Insensible aux accents. |
-| 🕘 **Historique** | Les dernières chaînes regardées. |
-| 🏷️ **Pastilles de qualité** | Définition (HD, FHD, 4K) et images par seconde détectées sur le flux. |
-| 🎮 **Pensé pour la télécommande** | Tout se pilote au D-pad, focus bien visible, marges d'overscan respectées. |
+| 🏷️ **Pastilles de qualité** | Définition (HD, FHD, 4K) et images par seconde mesurées sur le flux. |
+| ▶️ **Lecture plein écran** | Media3 ExoPlayer sur `SurfaceView` : résolution native, HDR, changement de fréquence d'affichage. |
+| 🔐 **Connexion Xtream / M3U** | Identifiants stockés chiffrés (AES-256-GCM, clé Android Keystore non exportable). Jamais de mot de passe ni d'URL de lecture dans les journaux. |
+| 🎮 **Pensé pour la télécommande** | Tout se pilote au D-pad, focus bien visible, animations courtes (< 250 ms), marges d'overscan respectées. |
+
+## 🎬 En mouvement
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/apercus/guide-navigation.gif" alt="Navigation dans le guide : haut et bas changent de chaîne, gauche et droite font glisser le curseur d'un programme à l'autre"></td>
+    <td width="50%"><img src="docs/apercus/panneaux.gif" alt="Touche gauche : le guide glisse vers la droite, les catégories puis le menu apparaissent"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Guide</b> : focus fixe, curseur qui glisse, résumé en fondu</sub></td>
+    <td align="center"><sub><b>Catégories et menu</b> : panneaux qui glissent à gauche</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/apercus/apercu-zapping.gif" alt="OK sur une chaîne : le mini lecteur affiche le logo pendant le chargement, puis l'image"></td>
+    <td width="50%"><img src="docs/apercus/fiche-programme.gif" alt="OK sur un programme à venir : la fiche du programme glisse depuis la droite"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Mini lecteur</b> : chargement avec le logo, puis l'image</sub></td>
+    <td align="center"><sub><b>Fiche programme</b> : OK sur un programme à venir</sub></td>
+  </tr>
+</table>
 
 ## 🖼️ Aperçus
 
 <table>
   <tr>
-    <td><img src="docs/apercus/guide-tv.jpg" alt="Guide TV : grille horaire des programmes par chaîne"></td>
-    <td><img src="docs/apercus/historique.jpg" alt="Historique des chaînes regardées"></td>
+    <td width="50%"><img src="docs/apercus/categories.jpg" alt="Panneau des catégories ouvert à gauche du guide"></td>
+    <td width="50%"><img src="docs/apercus/menu.jpg" alt="Menu (Mes chaînes, Historique, Recherche) et catégories à gauche du guide"></td>
   </tr>
   <tr>
-    <td align="center"><sub>Guide TV</sub></td>
-    <td align="center"><sub>Historique</sub></td>
+    <td align="center"><sub>Catégories</sub></td>
+    <td align="center"><sub>Menu</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/apercus/recherche.jpg" alt="Recherche de chaînes, insensible aux accents"></td>
+    <td width="50%"><img src="docs/apercus/bandeau-zapping.jpg" alt="Bandeau de zapping en plein écran : chaîne, programme en cours et suivant, qualité"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Recherche</sub></td>
+    <td align="center"><sub>Bandeau de zapping (plein écran)</sub></td>
   </tr>
 </table>
 
-<sub>Maquettes de l'interface, avec des chaînes et des programmes fictifs.</sub>
+<sub>Rendus de l'interface réelle (Compose), avec des chaînes et des programmes fictifs, à la
+taille d'une TV 1080p. La vidéo est remplacée par un dégradé. Captures et GIF sont régénérés
+par le workflow [Aperçus](.github/workflows/apercus.yml) à partir de
+[`ScreenPreviewsTest`](feature/live/src/test/kotlin/io/github/lucaspihery/apptv/feature/live/ScreenPreviewsTest.kt)
+et [`ScreenAnimationsTest`](feature/live/src/test/kotlin/io/github/lucaspihery/apptv/feature/live/ScreenAnimationsTest.kt).</sub>
 
 ## 🧱 Architecture
 
@@ -87,8 +122,8 @@ Les décisions techniques et les pièges connus sont détaillés dans [CLAUDE.md
 | 1 | Squelette, navigation D-pad, connexion Xtream / M3U, mot de passe chiffré | ✅ |
 | 2 | TV en direct : catégories, grille, favoris, recherche sans accents | ✅ |
 | 3 | Lecteur plein écran, zapping, bandeau technique, reprise au direct | ✅ |
-| 4 | EPG : en cours / suivant, grille horaire, cache SQLite | 🚧 |
-| 5 | Mini-lecteur dans la liste | ⏳ |
+| 4 | EPG : grille horaire sur l'écran principal, fiche programme (cache SQLite à venir) | 🚧 |
+| 5 | Mini lecteur dans le guide, zapping sans écran noir | ✅ |
 | 6 | VOD, séries, multi-comptes, réglages | ⏳ |
 | 7 | Performance (Macrobenchmark, Baseline Profile), finitions | ⏳ |
 

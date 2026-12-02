@@ -3,6 +3,7 @@ package io.github.lucaspihery.apptv.feature.live
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -17,12 +18,14 @@ import io.github.lucaspihery.apptv.core.data.live.Program
 import io.github.lucaspihery.apptv.core.data.live.StreamQuality
 import io.github.lucaspihery.apptv.core.data.live.VirtualCategories
 import io.github.lucaspihery.apptv.core.designsystem.theme.ApptvTheme
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.TimeZone
 
 /**
  * Aperçus des écrans à la taille d'une TV 1080p (960 × 540 dp), rendus sur le PC.
@@ -34,71 +37,31 @@ import org.robolectric.annotation.GraphicsMode
 class ScreenPreviewsTest {
     @get:Rule val compose = createComposeRule()
 
-    private val now = System.currentTimeMillis() / 1000
-    private val slot = now / 1800 * 1800
+    private val channels = PreviewFixtures.channels
+    private val epg = PreviewFixtures.epg
 
-    private val names = listOf(
-        "France Info", "Arte HD", "Sport Live 1 FHD", "Cinéma Premier 4K", "Documentaires",
-        "Musique Hits", "Jeunesse SD", "Météo", "Séries Plus", "Histoire", "Cuisine TV", "Voyage",
-    )
-    private val channels = names.mapIndexed { i, n -> LiveChannel(n, i + 1L, null, "c", null, 100L + i, null) }
-
-    private val titles = listOf(
-        "Journal", "Le grand débat", "Match en direct", "Film : La traversée", "Planète océans",
-        "Top 50", "Dessins animés", "Bulletin météo", "Épisode 4", "Les grandes batailles", "Recettes du soir", "Carnets de route",
-    )
-
-    private val epg = object : EpgRepository {
-        override fun cached(channel: LiveChannel, minCount: Int): List<Program> {
-            val i = (channel.streamId ?: 100L).toInt() - 100
-            val offset = (i * 7 % 5) * 600L
-            return (0 until 8).map { k ->
-                val start = slot - 1800 + offset + k * 2700L
-                Program(
-                    title = if (k == 0) titles[i % titles.size] else "${titles[(i + k) % titles.size]} (${k + 1})",
-                    description = "Résumé du programme : présentation, invités et reportages.",
-                    start = start,
-                    end = start + 2700L,
-                )
-            }
-        }
-
-        override suspend fun programs(channel: LiveChannel, minCount: Int) = cached(channel, minCount)
+    @Before
+    fun heureDeParis() {
+        TimeZone.setDefault(TimeZone.getTimeZone("Europe/Paris"))
     }
 
     private val actions = ChannelsActions({}, {}, { 0 }, {}, {}, {}, {}, {}, {})
 
     private fun state(selected: String? = null, list: List<LiveChannel> = channels, query: String = "") = ChannelsUiState(
         loading = false,
-        categories = listOf(
-            CategoryItem(VirtualCategories.FAVORITES, FAVORITES_NAME, 3),
-            CategoryItem(null, ALL, 28_844),
-            CategoryItem("c", "France | TNT", 42),
-            CategoryItem("s", "Sport", 116),
-            CategoryItem("m", "Cinéma", 230),
-            CategoryItem("d", "Documentaires", 58),
-            CategoryItem("k", "Jeunesse", 31),
-        ),
+        categories = PreviewFixtures.categories,
         selectedCategoryId = selected,
         channels = list,
         favorites = setOf(channels[0].key, channels[2].key, channels[4].key),
         query = query,
         hasGuide = true,
-        // Qualités « vues par le lecteur » ; les autres pastilles viennent du nom.
-        qualities = mapOf(
-            channels[0].key to StreamQuality(1080, 50, measured = true),
-            channels[2].key to StreamQuality(1080, 50, measured = true),
-            channels[3].key to StreamQuality(2160, 24, measured = true),
-            channels[4].key to StreamQuality(720, 25, measured = true),
-        ),
+        qualities = PreviewFixtures.qualities,
     )
 
     private fun shoot(name: String) = compose.onRoot().captureRoboImage(
         "build/previews/$name.png",
         roborazziOptions = RoborazziOptions(taskType = RoborazziTaskType.Record),
     )
-
-
 
     @Test
     fun recherche() {
@@ -107,7 +70,6 @@ class ScreenPreviewsTest {
         shoot("3-recherche")
     }
 
-
     @Test
     fun guide_tv() {
         compose.setContent {
@@ -115,8 +77,7 @@ class ScreenPreviewsTest {
                 GuideScreen(
                     state = guideState(),
                     epg = epg,
-                    // Fond gris à la place de la vidéo.
-                    preview = { Box(it.background(Color(0xFF2A2F3A))) },
+                    preview = video,
                     actions = GuideActions({}, {}),
                 )
             }
@@ -129,13 +90,13 @@ class ScreenPreviewsTest {
         // Guide absent pour une partie des chaînes : une seule case discrète par ligne.
         val partial = object : EpgRepository {
             override fun cached(channel: LiveChannel, minCount: Int): List<Program> =
-                if ((channel.streamId ?: 0L) % 3L == 0L) epg.cached(channel, minCount) else emptyList()
+                if ((channel.streamId ?: 0L) % 3L == 0L) epg.cached(channel, minCount).orEmpty() else emptyList()
 
             override suspend fun programs(channel: LiveChannel, minCount: Int) = cached(channel, minCount)
         }
         compose.setContent {
             ApptvTheme {
-                GuideScreen(guideState(), partial, { Box(it.background(Color(0xFF2A2F3A))) }, GuideActions({}, {}))
+                GuideScreen(guideState(), partial, video, GuideActions({}, {}))
             }
         }
         shoot("7-guide-sans-programmes")
@@ -148,7 +109,7 @@ class ScreenPreviewsTest {
                 GuideScreen(
                     guideState(),
                     epg,
-                    { Box(it.background(Color(0xFF2A2F3A))) },
+                    video,
                     GuideActions({}, {}),
                     panelAtStart = GuidePanel.CATEGORIES,
                 )
@@ -164,7 +125,7 @@ class ScreenPreviewsTest {
                 GuideScreen(
                     guideState(),
                     epg,
-                    { Box(it.background(Color(0xFF2A2F3A))) },
+                    video,
                     GuideActions({}, {}),
                     panelAtStart = GuidePanel.MENU,
                 )
@@ -201,19 +162,10 @@ class ScreenPreviewsTest {
         shoot("12-chaines-indisponibles")
     }
 
-    private fun guideState() = PlayerUiState(
-        channel = channels[1],
-        position = 2,
-        total = channels.size,
-        buffering = false,
-        quality = StreamQuality(1080, 50, measured = true),
-        channels = channels,
-        playingIndex = 1,
-        favorites = setOf(channels[0].key, channels[2].key),
-        ready = true,
-        categories = state().categories.filter { it.id != null },
-        categoryId = "c",
-    )
+    private fun guideState() = PreviewFixtures.guideState()
+
+    /** Mini lecteur : image fictive à la place de la vidéo. */
+    private val video: @Composable (Modifier) -> Unit = { FakeVideo(1, it) }
 
     @Test
     fun bandeau_de_zapping() {
@@ -228,7 +180,7 @@ class ScreenPreviewsTest {
                             position = 2,
                             total = 42,
                             buffering = false,
-                            programs = epg.cached(channel, 2),
+                            programs = epg.cached(channel, 2).orEmpty(),
                             quality = StreamQuality(1080, 50, measured = true),
                         ),
                     )
