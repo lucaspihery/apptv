@@ -90,7 +90,7 @@ class ScreenPreviewsTest {
         // Guide absent pour une partie des chaînes : une seule case discrète par ligne.
         val partial = object : EpgRepository {
             override fun cached(channel: LiveChannel, minCount: Int): List<Program> =
-                if ((channel.streamId ?: 0L) % 3L == 0L) epg.cached(channel, minCount) else emptyList()
+                if ((channel.streamId ?: 0L) % 3L == 0L) epg.cached(channel, minCount).orEmpty() else emptyList()
 
             override suspend fun programs(channel: LiveChannel, minCount: Int) = cached(channel, minCount)
         }
@@ -180,7 +180,7 @@ class ScreenPreviewsTest {
                             position = 2,
                             total = 42,
                             buffering = false,
-                            programs = epg.cached(channel, 2),
+                            programs = epg.cached(channel, 2).orEmpty(),
                             quality = StreamQuality(1080, 50, measured = true),
                         ),
                     )
