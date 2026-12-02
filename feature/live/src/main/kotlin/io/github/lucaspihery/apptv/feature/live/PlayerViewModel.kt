@@ -14,6 +14,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -119,8 +120,19 @@ class PlayerViewModel @Inject constructor(
             .setUserAgent(USER_AGENT)
             .setConnectTimeoutMs(10_000)
             .setReadTimeoutMs(15_000)
+        // Direct : démarrage dès 1 s d'image en réserve (2,5 s par défaut), soit un zapping
+        // plus rapide. Réserve plafonnée à 30 s (50 s par défaut) : moins de mémoire sur la TV.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 30_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_500,
+            )
+            .build()
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http)))
+            .setLoadControl(loadControl)
             .build()
             .apply {
                 playWhenReady = true

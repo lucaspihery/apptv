@@ -30,6 +30,23 @@ class Backdrop(val background: ImageBitmap, val frosted: ImageBitmap)
 internal object BackdropRenderer {
     private const val DOWNSCALE = 12
 
+    private var lastKey: Triple<Int, Int, GlassPalette>? = null
+    private var last: Backdrop? = null
+
+    /**
+     * Comme [render], mais garde le dernier résultat pour toute l'appli : revenir au guide
+     * (après le plein écran ou la recherche) ne recalcule pas le flou.
+     */
+    @Synchronized
+    fun cached(widthPx: Int, heightPx: Int, palette: GlassPalette): Backdrop {
+        val key = Triple(widthPx, heightPx, palette)
+        last?.let { if (key == lastKey) return it }
+        return render(widthPx, heightPx, palette).also {
+            lastKey = key
+            last = it
+        }
+    }
+
     fun render(widthPx: Int, heightPx: Int, palette: GlassPalette): Backdrop {
         val w = (widthPx / DOWNSCALE).coerceAtLeast(16)
         val h = (heightPx / DOWNSCALE).coerceAtLeast(9)

@@ -41,7 +41,7 @@ fun GlassBackground(modifier: Modifier = Modifier, content: @Composable BoxScope
         val hPx = with(density) { maxHeight.roundToPx() }
         val backdrop = remember(wPx, hPx, palette, effects) {
             if (effects == GlassEffects.REDUCED || wPx <= 0 || hPx <= 0) null
-            else BackdropRenderer.render(wPx, hPx, palette)
+            else BackdropRenderer.cached(wPx, hPx, palette)
         }
         if (backdrop != null) {
             Canvas(Modifier.fillMaxSize()) {

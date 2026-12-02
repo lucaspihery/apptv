@@ -1,6 +1,9 @@
 package io.github.lucaspihery.apptv.app
 
 import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -33,6 +36,8 @@ sealed interface Route {
     @Serializable data class Guide(val categoryId: String?) : Route
 }
 
+private const val SCREEN_FADE_MS = 150
+
 @Composable
 fun ApptvNavHost(viewModel: StartViewModel = hiltViewModel()) {
     val start by viewModel.startRoute.collectAsStateWithLifecycle()
@@ -43,7 +48,15 @@ fun ApptvNavHost(viewModel: StartViewModel = hiltViewModel()) {
         return
     }
     val nav = rememberNavController()
-    NavHost(navController = nav, startDestination = route) {
+    // Fondu court entre écrans : celui de Navigation par défaut dure 700 ms (appli lente au ressenti).
+    NavHost(
+        navController = nav,
+        startDestination = route,
+        enterTransition = { fadeIn(tween(SCREEN_FADE_MS)) },
+        exitTransition = { fadeOut(tween(SCREEN_FADE_MS)) },
+        popEnterTransition = { fadeIn(tween(SCREEN_FADE_MS)) },
+        popExitTransition = { fadeOut(tween(SCREEN_FADE_MS)) },
+    ) {
         composable<Route.Login> {
             LoginRoute(onLoggedIn = {
                 nav.navigate(Route.Home) { popUpTo<Route.Login> { inclusive = true } }

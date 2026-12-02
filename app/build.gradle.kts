@@ -12,6 +12,13 @@ android {
         applicationId = "io.github.lucaspihery.apptv"
         versionCode = 1
         versionName = "0.1.0"
+        // Compteur d'images à l'écran, pour mesurer la fluidité sur la TV :
+        // ./gradlew assembleRelease -Papptv.frameStats=true
+        buildConfigField("boolean", "FRAME_STATS", (findProperty("apptv.frameStats") == "true").toString())
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {

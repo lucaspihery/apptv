@@ -26,6 +26,7 @@ import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
+import coil3.request.crossfade
 import io.github.lucaspihery.apptv.core.data.live.EpgRepository
 import io.github.lucaspihery.apptv.core.data.live.LiveChannel
 import io.github.lucaspihery.apptv.core.data.live.Program
@@ -58,6 +59,7 @@ fun rememberPrograms(epg: EpgRepository, channel: LiveChannel, minCount: Int = E
     }
 
 private const val EPG_SETTLE_MS = 180L
+private const val LOGO_FADE_MS = 120
 
 private val timeFormat = SimpleDateFormat("HH:mm", Locale.FRANCE)
 
@@ -84,7 +86,13 @@ fun ChannelLogo(channel: LiveChannel, width: Dp = 64.dp, height: Dp = 40.dp) {
             val density = LocalDensity.current
             val request = remember(logo) {
                 with(density) {
-                    ImageRequest.Builder(context).data(logo).size(width.roundToPx(), height.roundToPx()).build()
+                    // Fondu court seulement au premier chargement (disque ou réseau) : depuis le cache
+                    // mémoire, Coil affiche le logo directement, sans animation au défilement.
+                    ImageRequest.Builder(context)
+                        .data(logo)
+                        .size(width.roundToPx(), height.roundToPx())
+                        .crossfade(LOGO_FADE_MS)
+                        .build()
                 }
             }
             AsyncImage(

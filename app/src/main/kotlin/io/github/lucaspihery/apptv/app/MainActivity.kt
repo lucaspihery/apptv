@@ -13,6 +13,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             ApptvTheme {
                 ApptvNavHost()
+                if (BuildConfig.FRAME_STATS) FrameStatsOverlay()
             }
         }
     }

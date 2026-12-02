@@ -1,5 +1,9 @@
 package io.github.lucaspihery.apptv.feature.live
 
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -465,6 +469,7 @@ private fun HomeGuide(
     Column(Modifier.fillMaxSize()) {
         FocusedProgram({ focused }, now, Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp))
         TimeRuler(windowStart, now, metrics, perSecond)
+        FixedFocusScroll {
         LazyColumn(
             state = listState,
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -489,6 +494,7 @@ private fun HomeGuide(
                     onLongClick = { actions.toggleFavorite(channel) },
                 )
             }
+        }
         }
     }
     }
@@ -527,15 +533,25 @@ private fun FocusedProgram(focused: () -> GuideFocus?, now: Long, modifier: Modi
     }
 }
 
+private const val SHEET_SLIDE_MS = 200
+private val SHEET_SLIDE_DISTANCE = 64.dp
+
 /** Panneau « Compte » ou « Paramètres ». Retour le ferme. */
 @Composable
 internal fun SheetPanel(sheet: Sheet, onLogout: () -> Unit, close: () -> Unit) {
     val p = Glass.palette
     val focus = remember { FocusRequester() }
     LaunchedEffect(sheet) { runCatching { focus.requestFocus() } }
+    // Le panneau glisse depuis la droite (sous ses boutons) : couche seule, sans recomposition.
+    val slide = remember { Animatable(1f) }
+    LaunchedEffect(Unit) { slide.animateTo(0f, tween(SHEET_SLIDE_MS, easing = FastOutSlowInEasing)) }
     Box(
         Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationX = slide.value * SHEET_SLIDE_DISTANCE.toPx()
+                alpha = 1f - slide.value
+            }
             .onPreviewKeyEvent {
                 if (it.key != Key.Back) return@onPreviewKeyEvent false
                 if (it.type == KeyEventType.KeyUp) close()

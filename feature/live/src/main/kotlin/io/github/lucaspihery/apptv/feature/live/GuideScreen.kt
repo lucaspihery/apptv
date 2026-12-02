@@ -1,6 +1,25 @@
 package io.github.lucaspihery.apptv.feature.live
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import kotlinx.coroutines.launch
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.clipToBounds
@@ -142,6 +161,17 @@ private val MENU_WIDTH = 200.dp
 private val CATEGORIES_WIDTH = 270.dp
 private const val PANEL_ANIM_MS = 220
 private const val CATEGORY_SETTLE_MS = 300L
+private const val DETAILS_FADE_MS = 160
+private const val DETAILS_FADE_FROM = 0.3f
+
+/** Glissement du curseur d'un programme à l'autre (gauche / droite). */
+private const val CURSOR_GLIDE_MS = 140
+
+/** Apparition des programmes arrivés du serveur après l'affichage de la ligne. */
+private const val PROGRAMS_FADE_MS = 160
+
+/** Défilement à focus fixe : la ligne focalisée se place à cette hauteur de la grille (0 = haut). */
+private const val FOCUS_PIVOT = 0.3f
 
 /**
  * Écran principal : le guide des programmes, avec le nom de l'appli en haut à gauche et les
@@ -167,6 +197,11 @@ fun GuideScreen(
     preview: @Composable (Modifier) -> Unit,
     actions: GuideActions,
     panelAtStart: Int = GuidePanel.NONE,
+    /**
+     * Position de la grille. Gardée par l'appelant pour la retrouver telle quelle en revenant
+     * du plein écran (le guide quitte alors la composition).
+     */
+    list: LazyListState = rememberLazyListState(initialFirstVisibleItemIndex = (state.playingIndex - 2).coerceAtLeast(0)),
 ) {
     val metrics = GuideMetrics.FULL
     val now by rememberNowSeconds()
@@ -178,7 +213,8 @@ fun GuideScreen(
     // Ligne qui reprend le focus : la chaîne en lecture, ou celle d'où l'on a ouvert les panneaux.
     var focusRow by remember(state.ready, state.channels) { mutableIntStateOf(state.playingIndex.coerceAtLeast(0)) }
     val rowFocus = remember { FocusRequester() }
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = (focusRow - 2).coerceAtLeast(0))
+    // Clés stables : au changement de liste (catégorie, favori retiré), chaque ligne garde son état.
+    val rowKeys = remember(state.channels) { uniqueKeys(state.channels) }
     LaunchedEffect(state.channels) {
         if (state.channels.isNotEmpty() && focusRow !in list.layoutInfo.visibleItemsInfo.map { it.index }) {
             list.scrollToItem((focusRow - 2).coerceAtLeast(0))
@@ -250,13 +286,18 @@ fun GuideScreen(
                                     val perSecond = metrics.perSecond(maxWidth)
                                     Column(Modifier.fillMaxSize()) {
                                         TimeRuler(windowStart, now, metrics, perSecond)
+                                        FixedFocusScroll {
                                         LazyColumn(
                                             state = list,
                                             verticalArrangement = Arrangement.spacedBy(ROW_GAP),
                                             contentPadding = PaddingValues(vertical = 4.dp),
                                             modifier = Modifier.throttleKeyRepeat(),
                                         ) {
-                                            itemsIndexed(state.channels, contentType = { _, _ -> "row" }) { index, channel ->
+                                            itemsIndexed(
+                                                state.channels,
+                                                key = { i, _ -> rowKeys[i] },
+                                                contentType = { _, _ -> "row" },
+                                            ) { index, channel ->
                                                 GuideRow(
                                                     index = index,
                                                     metrics = metrics,
@@ -279,6 +320,7 @@ fun GuideScreen(
                                                     focusEnabled = panel == GuidePanel.NONE,
                                                 )
                                             }
+                                        }
                                         }
                                     }
                                 }
@@ -522,7 +564,16 @@ private fun PreviewFrame(state: PlayerUiState, preview: @Composable (Modifier) -
 private fun Details(focused: () -> GuideFocus?, state: PlayerUiState, now: Long, modifier: Modifier) {
     val p = Glass.palette
     val f = focused()
-    Column(modifier.padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    // Changement de programme : le texte réapparaît en fondu (couche seule, pas de recomposition).
+    val fade = remember { Animatable(1f) }
+    LaunchedEffect(f?.channel?.key, f?.program) {
+        fade.snapTo(DETAILS_FADE_FROM)
+        fade.animateTo(1f, tween(DETAILS_FADE_MS))
+    }
+    Column(
+        modifier.padding(top = 2.dp).graphicsLayer { alpha = fade.value },
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         if (f == null) return@Column
         val program = f.program
         Row(verticalAlignment = Alignment.Top) {
@@ -671,8 +722,6 @@ internal fun GuideRow(
     onLeftEdge: (() -> Unit)? = null,
     focusEnabled: Boolean = true,
 ) {
-    val p = Glass.palette
-    val accent = p.accent.color
     val programs by rememberPrograms(epg, channel, EpgRepository.GRID)
     val windowEnd = windowStart + metrics.windowS
     val visible = remember(programs, windowStart) {
@@ -684,6 +733,11 @@ internal fun GuideRow(
     // depuis le plein écran ne doit pas lancer la chaîne focalisée à l'arrivée).
     var pressed by remember { mutableStateOf(false) }
     var longPressed by remember { mutableStateOf(false) }
+    // Programmes arrivés du serveur après coup : fondu. Depuis le cache, affichés directement.
+    val appear = remember { Animatable(if (programs != null) 1f else 0f) }
+    LaunchedEffect(programs != null) {
+        if (programs != null && appear.value < 1f) appear.animateTo(1f, tween(PROGRAMS_FADE_MS))
+    }
 
     fun programAt(time: Long): Int {
         if (visible.isEmpty()) return 0
@@ -755,32 +809,17 @@ internal fun GuideRow(
     ) {
         ChannelHeader(index, channel, playing, favorite, hasFocus, metrics.channelColumn)
         Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = 2.dp)) {
-            // Ligne « maintenant », sous les cases pour ne pas barrer les titres.
-            Box(
-                Modifier
-                    .offset(x = perSecond * (now - windowStart).toFloat() - 1.dp)
-                    .width(2.dp)
-                    .fillMaxHeight()
-                    .background(accent.copy(alpha = 0.85f)),
+            ProgramStrip(
+                programs = visible,
+                windowStart = windowStart,
+                windowEnd = windowEnd,
+                now = now,
+                perSecond = perSecond,
+                cursor = if (hasFocus) selected else -1,
+                appear = { appear.value },
+                modifier = Modifier.fillMaxSize(),
             )
-            when {
-                programs == null -> Unit // Chargement : rien, la ligne reste sobre.
-                visible.isEmpty() -> NoGuideCell(hasFocus)
-                else -> visible.forEachIndexed { i, program ->
-                    val from = maxOf(program.start, windowStart)
-                    val to = minOf(program.end, windowEnd)
-                    ProgramCell(
-                        program = program,
-                        onAir = program.isOnAir(now),
-                        cursor = hasFocus && i == selected,
-                        showTime = perSecond * (to - from).toFloat() >= 120.dp,
-                        modifier = Modifier
-                            .offset(x = perSecond * (from - windowStart).toFloat())
-                            .width((perSecond * (to - from).toFloat() - CELL_GAP).coerceAtLeast(4.dp))
-                            .fillMaxHeight(),
-                    )
-                }
-            }
+            if (programs != null && visible.isEmpty()) NoGuideCell(hasFocus)
         }
     }
 }
@@ -815,40 +854,139 @@ private fun ChannelHeader(index: Int, channel: LiveChannel, playing: Boolean, fa
     }
 }
 
+/** Case d'un programme, en pixels, avec ses textes déjà mesurés. */
+private class CellLayout(
+    val x: Float,
+    val width: Float,
+    val onAir: Boolean,
+    val title: TextLayoutResult?,
+    val time: TextLayoutResult?,
+)
+
+/**
+ * Programmes d'une ligne dessinés en une seule passe (cases, titres, heures, ligne
+ * « maintenant ») au lieu d'une dizaine de composables par ligne : défilement plus léger.
+ * Les textes sont mesurés quand les programmes changent ; déplacer le curseur ne fait que
+ * redessiner. Le curseur glisse d'une case à l'autre.
+ */
 @Composable
-private fun ProgramCell(program: Program, onAir: Boolean, cursor: Boolean, showTime: Boolean, modifier: Modifier) {
+private fun ProgramStrip(
+    programs: List<Program>,
+    windowStart: Long,
+    windowEnd: Long,
+    now: Long,
+    perSecond: Dp,
+    /** Case sous le curseur, -1 si la ligne n'a pas le focus. */
+    cursor: Int,
+    appear: () -> Float,
+    modifier: Modifier,
+) {
     val p = Glass.palette
     val accent = p.accent.color
-    val fill = when {
-        cursor -> accent
-        onAir -> Color.White.copy(alpha = 0.14f)
-        else -> Color.White.copy(alpha = 0.07f)
-    }
-    Box(modifier.clip(CELL_SHAPE).background(fill), contentAlignment = Alignment.CenterStart) {
-        Row(
-            Modifier.padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                program.title,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (cursor) Color.White else p.content.copy(alpha = if (onAir) 1f else 0.85f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (showTime) {
-                Text(
-                    formatTime(program.start),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (cursor) Color.White.copy(alpha = 0.8f) else p.contentMuted,
-                    maxLines = 1,
-                )
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val titleStyle = MaterialTheme.typography.labelLarge
+    val timeStyle = MaterialTheme.typography.labelMedium
+    val cells = remember(programs, windowStart, now, perSecond, density, titleStyle, timeStyle) {
+        with(density) {
+            val px = perSecond.toPx()
+            val gap = CELL_GAP.toPx()
+            val pad = CELL_PADDING.toPx()
+            val spacing = CELL_TEXT_SPACING.toPx()
+            programs.map { program ->
+                val from = maxOf(program.start, windowStart)
+                val to = minOf(program.end, windowEnd)
+                val full = px * (to - from)
+                val width = (full - gap).coerceAtLeast(4.dp.toPx())
+                val time = if (full >= 120.dp.toPx()) {
+                    measurer.measure(formatTime(program.start), timeStyle, maxLines = 1, softWrap = false)
+                } else {
+                    null
+                }
+                val room = (width - 2 * pad - (time?.let { it.size.width + spacing } ?: 0f)).toInt()
+                val title = if (room >= MIN_TITLE_PX) {
+                    measurer.measure(
+                        program.title,
+                        titleStyle,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                        maxLines = 1,
+                        constraints = Constraints(maxWidth = room),
+                    )
+                } else {
+                    null
+                }
+                CellLayout(px * (from - windowStart), width, program.isOnAir(now), title, time)
             }
         }
     }
+    val cursorX = remember { Animatable(0f) }
+    val cursorWidth = remember { Animatable(0f) }
+    val cursorShown = remember { BooleanArray(1) }
+    val target = cells.getOrNull(cursor)
+    LaunchedEffect(target?.x, target?.width) {
+        if (target == null) {
+            cursorShown[0] = false
+            return@LaunchedEffect
+        }
+        if (!cursorShown[0]) {
+            // Arrivée sur la ligne : le curseur apparaît en place, sans glisser depuis le bord.
+            cursorX.snapTo(target.x)
+            cursorWidth.snapTo(target.width)
+            cursorShown[0] = true
+        } else {
+            val spec = tween<Float>(CURSOR_GLIDE_MS, easing = FastOutSlowInEasing)
+            launch { cursorX.animateTo(target.x, spec) }
+            launch { cursorWidth.animateTo(target.width, spec) }
+        }
+    }
+    val idleFill = Color.White.copy(alpha = 0.07f)
+    val onAirFill = Color.White.copy(alpha = 0.14f)
+    val nowColor = accent.copy(alpha = 0.85f)
+    val titleOnAir = p.content
+    val titleLater = p.content.copy(alpha = 0.85f)
+    val timeColor = p.contentMuted
+    val cursorTime = Color.White.copy(alpha = 0.8f)
+    Box(
+        modifier.drawBehind {
+            val h = size.height
+            val radius = CornerRadius(CELL_RADIUS.toPx())
+            val pad = CELL_PADDING.toPx()
+            val spacing = CELL_TEXT_SPACING.toPx()
+            // Ligne « maintenant », sous les cases pour ne pas barrer les titres.
+            val line = 2.dp.toPx()
+            drawRect(nowColor, Offset(perSecond.toPx() * (now - windowStart) - line / 2, 0f), Size(line, h))
+            val a = appear()
+            if (a <= 0f || cells.isEmpty()) return@drawBehind
+            for (c in cells) {
+                drawRoundRect(if (c.onAir) onAirFill else idleFill, Offset(c.x, 0f), Size(c.width, h), radius, alpha = a)
+            }
+            cells.getOrNull(cursor)?.let { c ->
+                // Tant que le curseur n'est pas posé (première image après le focus), la case elle-même.
+                val x = if (cursorShown[0]) cursorX.value else c.x
+                val w = if (cursorShown[0]) cursorWidth.value else c.width
+                drawRoundRect(accent, Offset(x, 0f), Size(w, h), radius, alpha = a)
+            }
+            cells.forEachIndexed { i, c ->
+                val onCursor = i == cursor
+                var x = c.x + pad
+                c.title?.let {
+                    val color = if (onCursor) Color.White else if (c.onAir) titleOnAir else titleLater
+                    drawText(it, color = color, topLeft = Offset(x, (h - it.size.height) / 2f), alpha = a)
+                    x += it.size.width + spacing
+                }
+                c.time?.let {
+                    drawText(it, color = if (onCursor) cursorTime else timeColor, topLeft = Offset(x, (h - it.size.height) / 2f), alpha = a)
+                }
+            }
+        },
+    )
 }
+
+private val CELL_RADIUS = 6.dp
+private val CELL_PADDING = 10.dp
+private val CELL_TEXT_SPACING = 8.dp
+private const val MIN_TITLE_PX = 12
 
 /** Chaîne sans guide : une seule case discrète sur toute la largeur. */
 @Composable
@@ -886,5 +1024,36 @@ internal fun Modifier.throttleKeyRepeat(minIntervalMs: Long = 60L): Modifier = c
         if (e.nativeKeyEvent.repeatCount > 0 && t - last[0] < minIntervalMs) return@onPreviewKeyEvent true
         last[0] = t
         false
+    }
+}
+
+/**
+ * Défilement à focus fixe : la ligne focalisée se cale vers le haut de la grille ([FOCUS_PIVOT])
+ * et la liste glisse dessous, comme sur les guides des box TV, au lieu d'un focus qui descend
+ * jusqu'au bas de l'écran avant que la liste ne bouge.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun FixedFocusScroll(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalBringIntoViewSpec provides PivotBringIntoViewSpec, content = content)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Stable
+private object PivotBringIntoViewSpec : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val leading = FOCUS_PIVOT * containerSize
+        // Élément trop grand pour tenir sous le pivot : on l'aligne sur le bas.
+        val target = if (size <= containerSize && containerSize - leading < size) containerSize - size else leading
+        return offset - target
+    }
+}
+
+/** Clés des lignes, uniques même si une playlist M3U répète une chaîne. */
+internal fun uniqueKeys(channels: List<LiveChannel>): List<String> {
+    val seen = HashMap<String, Int>(channels.size * 2)
+    return channels.map { c ->
+        val n = seen.merge(c.key, 1, Int::plus)!!
+        if (n == 1) c.key else "${c.key}#$n"
     }
 }

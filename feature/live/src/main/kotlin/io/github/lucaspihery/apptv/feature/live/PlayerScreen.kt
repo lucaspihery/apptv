@@ -8,6 +8,11 @@ import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
@@ -117,6 +122,23 @@ fun PlayerRoute(
     val focus = remember { FocusRequester() }
     LaunchedEffect(fullscreen) { if (fullscreen) runCatching { focus.requestFocus() } }
 
+    // Position de la grille gardée pendant le plein écran : le guide revient tel qu'on l'a laissé.
+    val guideList = rememberLazyListState()
+
+    // Passage guide <-> plein écran : bref fondu depuis le noir, qui masque le changement de
+    // sortie vidéo (TextureView <-> SurfaceView). Dessiné au-dessus, rien en dessous de l'image ;
+    // à zéro, plus rien n'est dessiné.
+    val veil = remember { Animatable(0f) }
+    val firstMode = remember { BooleanArray(1) { true } }
+    LaunchedEffect(fullscreen) {
+        if (firstMode[0]) {
+            firstMode[0] = false
+            return@LaunchedEffect
+        }
+        veil.snapTo(1f)
+        veil.animateTo(0f, tween(VEIL_MS))
+    }
+
     fun back() {
         when {
             mode == PlayerMode.GUIDE && !startedInGuide && state.channel != null -> mode = PlayerMode.FULLSCREEN
@@ -172,8 +194,9 @@ fun PlayerRoute(
                 FullscreenVideo(viewModel.player)
                 AnimatedVisibility(
                     visible = bannerVisible || state.error != null,
-                    enter = fadeIn(tween(200)),
-                    exit = fadeOut(tween(200)),
+                    // Le bandeau monte depuis le bas en apparaissant (dégradé seul, rien de coûteux sur la vidéo).
+                    enter = fadeIn(tween(BANNER_MS)) + slideInVertically(tween(BANNER_MS)) { it / 3 },
+                    exit = fadeOut(tween(BANNER_MS)) + slideOutVertically(tween(BANNER_MS)) { it / 3 },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 ) {
                     PlayerBanner(state)
@@ -201,10 +224,22 @@ fun PlayerRoute(
                     reload = { viewModel.load(refresh = true) },
                 ),
                 panelAtStart = if (openCategories) GuidePanel.CATEGORIES else GuidePanel.NONE,
+                list = guideList,
             )
         }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val a = veil.value
+                    if (a > 0f) drawRect(Color.Black, alpha = a)
+                },
+        )
     }
 }
+
+private const val BANNER_MS = 220
+private const val VEIL_MS = 200
 
 /** Sortie plein écran : `SurfaceView` (résolution native, HDR, changement de fréquence). */
 @Composable
