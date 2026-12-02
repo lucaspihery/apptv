@@ -12,7 +12,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import io.github.lucaspihery.apptv.core.designsystem.glass.GlassBackground
 import io.github.lucaspihery.apptv.feature.live.ChannelsRoute
-import io.github.lucaspihery.apptv.feature.live.GuideRoute
 import io.github.lucaspihery.apptv.feature.live.PlayerRoute
 import io.github.lucaspihery.apptv.feature.onboarding.LoginRoute
 import kotlinx.serialization.Serializable
@@ -26,7 +25,7 @@ sealed interface Route {
     /** Lecture : position [index] dans la liste de la catégorie [categoryId] (null = toutes). */
     @Serializable data class Player(val categoryId: String?, val index: Int) : Route
 
-    /** Grille du guide pour une catégorie (null = toutes). */
+    /** Guide avec mini lecteur pour une catégorie (null = toutes), sans chaîne lancée au départ. */
     @Serializable data class Guide(val categoryId: String?) : Route
 }
 
@@ -56,10 +55,11 @@ fun ApptvNavHost(viewModel: StartViewModel = hiltViewModel()) {
             )
         }
         composable<Route.Guide> {
-            GuideRoute(onPlay = { categoryId, index -> nav.navigate(Route.Player(categoryId, index)) })
+            // Même écran que le lecteur, ouvert sur le guide : OK lance l'aperçu dans le mini lecteur.
+            PlayerRoute(onExit = { nav.popBackStack() })
         }
         composable<Route.Player> {
-            PlayerRoute()
+            PlayerRoute(onExit = { nav.popBackStack() })
         }
     }
 }

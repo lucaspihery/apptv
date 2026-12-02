@@ -3,6 +3,7 @@ package io.github.lucaspihery.apptv.feature.live
 import android.app.Activity
 import androidx.core.graphics.drawable.toDrawable
 import android.view.SurfaceView
+import android.view.TextureView
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -24,6 +25,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
@@ -42,80 +46,170 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
+
+/** Plein écran, ou guide avec la vidéo dans le mini lecteur. */
+private enum class PlayerMode { FULLSCREEN, GUIDE }
 
 /**
  * Lecture plein écran. La vidéo est dans une `SurfaceView` (résolution native, HDR) ;
  * pendant la lecture, le fond de la fenêtre est vidé et rien d'opaque n'est dessiné
  * sous l'image (piège TCL MediaTek : son sans image). Pas de `GlassBackground` ici.
  *
- * Télécommande : haut / bas ou CH+ / CH- pour zapper, OK pour afficher le bandeau,
+ * Télécommande en plein écran : haut / bas ou CH+ / CH- pour zapper, OK (ou gauche, menu)
+ * pour changer de chaîne dans le guide avec mini lecteur, droite / info pour le bandeau,
  * retour pour revenir à la liste.
+ *
+ * Guide : la même instance d'ExoPlayer passe dans un mini lecteur (`TextureView`).
+ * Une seule sortie vidéo à la fois : seul l'écran courant compose sa vue, qui se branche
+ * à la création et se débranche à la libération (voir [FullscreenVideo], [MiniVideo]).
+ *
+ * Sans chaîne de départ ([PlayerViewModel.autoplay] faux, guide ouvert depuis le menu),
+ * on arrive directement sur le guide.
  */
 @Composable
-fun PlayerRoute(viewModel: PlayerViewModel = hiltViewModel()) {
+fun PlayerRoute(onExit: () -> Unit, viewModel: PlayerViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val activity = LocalContext.current as? Activity
+    val startedInGuide = !viewModel.autoplay
+    var mode by rememberSaveable { mutableStateOf(if (startedInGuide) PlayerMode.GUIDE else PlayerMode.FULLSCREEN) }
 
+    var openCategories by remember { mutableStateOf(false) }
+    val activity = LocalContext.current as? Activity
+    val fullscreen = mode == PlayerMode.FULLSCREEN
     DisposableEffect(activity) {
         val window = activity?.window
-        val previous = window?.decorView?.background
-        window?.setBackgroundDrawable(android.graphics.Color.TRANSPARENT.toDrawable())
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            window?.setBackgroundDrawable(previous)
-        }
+        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+    // Fond de fenêtre vidé seulement en plein écran (SurfaceView sous la fenêtre).
+    DisposableEffect(activity, fullscreen) {
+        val window = activity?.window
+        val previous = window?.decorView?.background
+        if (fullscreen) window?.setBackgroundDrawable(android.graphics.Color.TRANSPARENT.toDrawable())
+        onDispose { if (fullscreen) window?.setBackgroundDrawable(previous) }
     }
 
-    // Le bandeau s'affiche à chaque changement de chaîne ou sur OK, puis disparaît.
+    // Le bandeau s'affiche à chaque changement de chaîne ou sur demande, puis disparaît.
     var bannerTick by remember { mutableIntStateOf(0) }
-    var bannerVisible by remember { mutableIntStateOf(0) }
-    LaunchedEffect(state.channel, bannerTick) {
-        bannerVisible = 1
+    var bannerVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(state.channel, bannerTick, fullscreen) {
+        if (!fullscreen) return@LaunchedEffect
+        bannerVisible = true
         delay(4_000)
-        bannerVisible = 0
+        bannerVisible = false
     }
 
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(fullscreen) { if (fullscreen) runCatching { focus.requestFocus() } }
+
+    fun back() {
+        when {
+            mode == PlayerMode.GUIDE && !startedInGuide && state.channel != null -> mode = PlayerMode.FULLSCREEN
+            mode == PlayerMode.FULLSCREEN && startedInGuide -> mode = PlayerMode.GUIDE
+            else -> onExit()
+        }
+    }
 
     Box(
         Modifier
             .fillMaxSize()
-            .focusRequester(focus)
-            .onPreviewKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (e.key) {
-                    Key.DirectionUp, Key.ChannelUp -> { viewModel.next(); true }
-                    Key.DirectionDown, Key.ChannelDown -> { viewModel.previous(); true }
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        if (state.error != null) viewModel.retry()
-                        bannerTick++
-                        true
+            // Après les enfants (onKeyEvent) : le panneau des catégories gère son retour lui-même.
+            .onKeyEvent { e ->
+                if (e.key == Key.Back) {
+                    if (e.type == KeyEventType.KeyUp) back()
+                    return@onKeyEvent true
+                }
+                false
+            },
+    ) {
+        if (fullscreen) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .focusRequester(focus)
+                    .onPreviewKeyEvent { e ->
+                        if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (e.key) {
+                            Key.DirectionUp, Key.ChannelUp -> { viewModel.next(); true }
+                            Key.DirectionDown, Key.ChannelDown -> { viewModel.previous(); true }
+                            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                                if (state.error != null) {
+                                    viewModel.retry()
+                                } else {
+                                    openCategories = false
+                                    mode = PlayerMode.GUIDE
+                                }
+                                true
+                            }
+                            Key.DirectionLeft -> {
+                                // Comme les lecteurs IPTV courants : gauche affiche les catégories.
+                                openCategories = true
+                                mode = PlayerMode.GUIDE
+                                true
+                            }
+                            Key.Menu, Key.Guide -> { openCategories = false; mode = PlayerMode.GUIDE; true }
+                            Key.DirectionRight, Key.Info -> { bannerTick++; true }
+                            else -> false
+                        }
                     }
-                    else -> false
+                    .focusable(),
+            ) {
+                FullscreenVideo(viewModel.player)
+                AnimatedVisibility(
+                    visible = bannerVisible || state.error != null,
+                    enter = fadeIn(tween(200)),
+                    exit = fadeOut(tween(200)),
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                ) {
+                    PlayerBanner(state)
                 }
             }
-            .focusable(),
-    ) {
-        AndroidView(
-            factory = { ctx -> SurfaceView(ctx).also { viewModel.player.setVideoSurfaceView(it) } },
-            onRelease = { viewModel.player.clearVideoSurfaceView(it) },
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        AnimatedVisibility(
-            visible = bannerVisible == 1 || state.error != null,
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(200)),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            PlayerBanner(state)
+        } else {
+            GuideScreen(
+                state = state,
+                epg = viewModel.epg,
+                preview = { modifier ->
+                    if (state.channel != null) MiniVideo(viewModel.player, modifier) else Box(modifier)
+                },
+                actions = GuideActions(
+                    select = { i ->
+                        if (i == state.playingIndex && state.error == null) {
+                            mode = PlayerMode.FULLSCREEN
+                        } else {
+                            viewModel.select(i)
+                        }
+                    },
+                    toggleFavorite = viewModel::toggleFavorite,
+                    selectCategory = viewModel::selectCategory,
+                ),
+                categoriesOpenAtStart = openCategories,
+            )
         }
     }
+}
+
+/** Sortie plein écran : `SurfaceView` (résolution native, HDR, changement de fréquence). */
+@Composable
+private fun FullscreenVideo(player: ExoPlayer) {
+    AndroidView(
+        factory = { ctx -> SurfaceView(ctx).also { player.setVideoSurfaceView(it) } },
+        // N'efface la sortie que si c'est encore celle-ci (ExoPlayer compare la vue).
+        onRelease = { player.clearVideoSurfaceView(it) },
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+/** Sortie du mini lecteur : `TextureView`, qui se dessine dans l'interface (coins, superposition). */
+@Composable
+private fun MiniVideo(player: ExoPlayer, modifier: Modifier) {
+    AndroidView(
+        factory = { ctx -> TextureView(ctx).also { player.setVideoTextureView(it) } },
+        onRelease = { player.clearVideoTextureView(it) },
+        modifier = modifier,
+    )
 }
 
 @Composable
