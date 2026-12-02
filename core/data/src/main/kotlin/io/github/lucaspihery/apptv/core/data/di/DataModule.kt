@@ -18,6 +18,7 @@ import io.github.lucaspihery.apptv.core.data.core.UniffiIptvCore
 import io.github.lucaspihery.apptv.core.data.crypto.AesGcmCipher
 import io.github.lucaspihery.apptv.core.data.crypto.KeystoreKeyProvider
 import io.github.lucaspihery.apptv.core.data.crypto.SecretCipher
+import io.github.lucaspihery.apptv.core.data.live.CatalogCache
 import io.github.lucaspihery.apptv.core.data.live.DefaultEpgRepository
 import io.github.lucaspihery.apptv.core.data.live.DefaultFavoritesRepository
 import io.github.lucaspihery.apptv.core.data.live.DefaultLiveRepository
@@ -67,6 +68,11 @@ abstract class DataModule {
         @Named(DefaultFavoritesRepository.STORE)
         fun provideFavoritesStore(@ApplicationContext context: Context): DataStore<Preferences> =
             PreferenceDataStoreFactory.create { context.preferencesDataStoreFile(DefaultFavoritesRepository.STORE) }
+
+        @Provides
+        @Singleton
+        fun provideCatalogCache(@ApplicationContext context: Context, cipher: SecretCipher): CatalogCache =
+            CatalogCache(java.io.File(context.noBackupFilesDir, "catalogue.bin"), cipher)
 
         @Provides
         @Singleton

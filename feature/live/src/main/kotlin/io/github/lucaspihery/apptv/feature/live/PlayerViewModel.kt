@@ -65,6 +65,9 @@ data class PlayerUiState(
     val categoryId: String? = null,
     /** Catalogue indisponible (réseau…) : message affiché à la place de la grille. */
     val loadError: String? = null,
+    /** Nombre de catégories masquées, et si elles sont affichées (grisées) dans le panneau. */
+    val hiddenCount: Int = 0,
+    val showHidden: Boolean = false,
 )
 
 /** Entrées du panneau des catégories, avec le nombre de chaînes (pas de « Toutes les chaînes »). */
@@ -96,6 +99,9 @@ class PlayerViewModel @Inject constructor(
 ) : ViewModel() {
 
     private var categoryId: String? = savedState.get<String>(ARG_CATEGORY)?.takeIf { it.isNotEmpty() }
+
+    /** Écran principal ouvert sans chaîne ni catégorie : on reprend la dernière chaîne regardée. */
+    private val resumeLast: Boolean = !savedState.contains(ARG_INDEX) && !savedState.contains(ARG_CATEGORY)
     /** Faux quand on arrive par le guide : l'aperçu attend qu'on choisisse une chaîne. */
     val autoplay: Boolean = savedState.contains(ARG_INDEX)
     private var index: Int = savedState.get<Int>(ARG_INDEX) ?: -1
@@ -104,6 +110,11 @@ class PlayerViewModel @Inject constructor(
     /** Chaînes par catégorie, calculé une fois (30 000 chaînes : pas de filtrage à chaque choix). */
     private var byCategory: Map<String?, List<LiveChannel>> = emptyMap()
     private var categoryJob: Job? = null
+    /** Toutes les catégories (avec le nombre de chaînes) ; l'écran n'en montre qu'une partie. */
+    private var allCategories: List<CategoryItem> = emptyList()
+    private var hidden: Set<String> = emptySet()
+    private var showHidden = false
+    private var favoriteOrder: List<String> = emptyList()
     private var stopped = false
     private var tuneJob: Job? = null
     private var epgJob: Job? = null
@@ -163,55 +174,145 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             favorites.favorites.collect { favs -> _state.update { it.copy(favorites = favs) } }
         }
-    }
-
-    /** Charge le catalogue (gardé en mémoire par le dépôt) ; [refresh] le redemande au serveur. */
-    fun load(refresh: Boolean = false) {
-        _state.update { it.copy(loadError = null) }
         viewModelScope.launch {
-            val result = live.catalog(refresh)
-            val catalog = (result as? CoreResult.Ok)?.value
-            if (catalog == null) {
-                val message = (result as? CoreResult.Err)?.error?.liveMessage() ?: "Chaînes indisponibles."
-                _state.update { it.copy(ready = true, buffering = false, loadError = "$message OK pour réessayer.") }
-                return@launch
-            }
-            this@PlayerViewModel.catalog = catalog
-            val favs = favorites.favorites.first()
-            val hist = history.history.first()
-            val (index0, categories) = withContext(Dispatchers.Default) {
-                ChannelsViewModel.buildIndex(catalog).first to categoryItems(catalog)
-            }
-            byCategory = index0
-            // Pas de liste « toutes les chaînes » à l'écran : on ouvre « Mes chaînes », sinon la
-            // première catégorie (ou celle de la chaîne lancée depuis la recherche).
-            if (categoryId == null) {
-                categoryId = when {
-                    autoplay -> null
-                    favs.isNotEmpty() -> VirtualCategories.FAVORITES
-                    else -> catalog.categories.firstOrNull { !byCategory[it.id].isNullOrEmpty() }?.id
-                }
-            }
-            channels = playlistOf(catalog, categoryId, favs, hist)
-            _state.update {
-                it.copy(
-                    channels = channels,
-                    ready = true,
-                    categories = categories,
-                    categoryId = categoryId,
-                )
-            }
-            when {
-                channels.isEmpty() && autoplay -> _state.update { it.copy(buffering = false, error = "Chaîne introuvable.") }
-                autoplay -> tune(index.coerceIn(0, channels.lastIndex))
-                else -> _state.update { it.copy(buffering = false) }
+            favorites.order.collect { favoriteOrder = it }
+        }
+        viewModelScope.launch {
+            favorites.hiddenCategories.collect { h ->
+                hidden = h
+                publishCategories()
             }
         }
     }
 
+    /**
+     * Charge le catalogue. Au lancement, celui enregistré sur la TV s'affiche tout de suite
+     * (et la dernière chaîne reprend) ; le serveur est interrogé ensuite, en arrière-plan.
+     * [refresh] : redemande au serveur même si le catalogue est en mémoire.
+     */
+    fun load(refresh: Boolean = false) {
+        _state.update { it.copy(loadError = null) }
+        viewModelScope.launch {
+            if (!refresh && catalog == null) live.cachedCatalog()?.let { apply(it) }
+            val result = live.catalog(refresh)
+            val fresh = (result as? CoreResult.Ok)?.value
+            if (fresh == null) {
+                // Hors ligne avec un catalogue enregistré : on garde celui-ci, sans message.
+                if (catalog != null) return@launch
+                val message = (result as? CoreResult.Err)?.error?.liveMessage() ?: "Chaînes indisponibles."
+                _state.update { it.copy(ready = true, buffering = false, loadError = "$message OK pour réessayer.") }
+                return@launch
+            }
+            if (fresh != catalog) apply(fresh)
+        }
+    }
+
+    /** Affiche [c] : premier affichage (choix de la liste, reprise) ou mise à jour silencieuse. */
+    private suspend fun apply(c: LiveCatalog) {
+        val first = catalog == null
+        catalog = c
+        val favs = favorites.favorites.first()
+        val hist = history.history.first()
+        favoriteOrder = favorites.order.first()
+        hidden = favorites.hiddenCategories.first()
+        val (index0, categories) = withContext(Dispatchers.Default) {
+            ChannelsViewModel.buildIndex(c).first to categoryItems(c)
+        }
+        byCategory = index0
+        allCategories = categories
+        var resume: LiveChannel? = null
+        if (first && categoryId == null) {
+            resume = if (resumeLast) hist.firstOrNull()?.let { k -> c.channels.firstOrNull { it.key == k } } else null
+            // Pas de liste « toutes les chaînes » à l'écran : la liste de la dernière chaîne regardée,
+            // sinon « Mes chaînes », sinon la première catégorie visible (ou celle de la chaîne lancée
+            // depuis la recherche).
+            categoryId = when {
+                autoplay -> null
+                resume != null -> when {
+                    resume.key in favs -> VirtualCategories.FAVORITES
+                    resume.categoryId != null && resume.categoryId !in hidden && !byCategory[resume.categoryId].isNullOrEmpty() -> resume.categoryId
+                    else -> VirtualCategories.HISTORY
+                }
+                favs.isNotEmpty() -> VirtualCategories.FAVORITES
+                else -> c.categories.firstOrNull { it.id !in hidden && !byCategory[it.id].isNullOrEmpty() }?.id
+                    ?: c.categories.firstOrNull { !byCategory[it.id].isNullOrEmpty() }?.id
+            }
+        }
+        val list = playlistOf(c, categoryId, favs, hist)
+        // Mise à jour identique (cas courant) : même liste, la grille ne bouge pas.
+        if (first || list != channels) {
+            channels = list
+            val playing = _state.value.channel
+            if (!first && playing != null) index = list.indexOfFirst { it.key == playing.key }
+        }
+        _state.update {
+            it.copy(
+                channels = channels,
+                ready = true,
+                categoryId = categoryId,
+                playingIndex = if (it.channel == null) -1 else index,
+                position = index + 1,
+                total = channels.size,
+            )
+        }
+        publishCategories()
+        if (!first) return
+        val resumeIndex = resume?.let { r -> channels.indexOfFirst { it.key == r.key } } ?: -1
+        when {
+            channels.isEmpty() && autoplay -> _state.update { it.copy(buffering = false, error = "Chaîne introuvable.") }
+            autoplay -> tune(index.coerceIn(0, channels.lastIndex))
+            resumeIndex >= 0 -> tune(resumeIndex)
+            else -> _state.update { it.copy(buffering = false) }
+        }
+    }
+
+    /** Catégories du panneau : sans les masquées, sauf si l'utilisateur demande à les voir. */
+    private fun publishCategories() {
+        val items = allCategories.map { if (it.id in hidden) it.copy(hidden = true) else it }
+        val shown = if (showHidden) items else items.filter { !it.hidden }
+        _state.update { it.copy(categories = shown, hiddenCount = items.count { c -> c.hidden }, showHidden = showHidden) }
+    }
+
+    /** Masque ou réaffiche une catégorie (appui long dans le panneau des catégories). */
+    fun toggleHidden(item: CategoryItem) {
+        val id = item.id ?: return
+        if (id == VirtualCategories.FAVORITES || id == VirtualCategories.HISTORY) return
+        val hide = id !in hidden
+        hidden = if (hide) hidden + id else hidden - id
+        publishCategories()
+        viewModelScope.launch { favorites.setCategoryHidden(id, hide) }
+    }
+
+    fun toggleShowHidden() {
+        showHidden = !showHidden
+        publishCategories()
+    }
+
+    /**
+     * « Mes chaînes » : déplace la chaîne [i] d'un cran ([delta] = -1 ou +1). La liste change
+     * tout de suite, l'ordre est enregistré ensuite. Renvoie la nouvelle position.
+     */
+    fun moveFavorite(i: Int, delta: Int): Int {
+        if (categoryId != VirtualCategories.FAVORITES) return i
+        val j = i + delta
+        if (i !in channels.indices || j !in channels.indices) return i
+        val list = channels.toMutableList()
+        java.util.Collections.swap(list, i, j)
+        channels = list
+        val playing = _state.value.channel
+        if (playing != null) index = list.indexOfFirst { it.key == playing.key }
+        val keys = list.map { it.key }
+        favoriteOrder = keys
+        _state.update { it.copy(channels = list, playingIndex = if (playing == null) -1 else index, position = index + 1) }
+        viewModelScope.launch { favorites.saveOrder(keys) }
+        return j
+    }
+
     private suspend fun playlistOf(c: LiveCatalog, id: String?, favs: Set<String>, hist: List<String>): List<LiveChannel> =
         when (id) {
-            VirtualCategories.FAVORITES, VirtualCategories.HISTORY -> withContext(Dispatchers.Default) { c.playlist(id, favs, hist) }
+            VirtualCategories.FAVORITES, VirtualCategories.HISTORY -> withContext(Dispatchers.Default) {
+                c.playlist(id, favs, hist, favoriteOrder)
+            }
             else -> byCategory[id] ?: c.channelsOf(id)
         }
 
@@ -274,6 +375,14 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun toggleFavorite(channel: LiveChannel) {
+        // Retirée depuis « Mes chaînes » : la ligne disparaît tout de suite.
+        if (categoryId == VirtualCategories.FAVORITES && channels.any { it.key == channel.key }) {
+            val list = channels.filter { it.key != channel.key }
+            channels = list
+            val playing = _state.value.channel
+            index = if (playing == null) -1 else list.indexOfFirst { it.key == playing.key }
+            _state.update { it.copy(channels = list, playingIndex = index, position = index + 1, total = list.size) }
+        }
         viewModelScope.launch { favorites.toggle(channel) }
     }
 

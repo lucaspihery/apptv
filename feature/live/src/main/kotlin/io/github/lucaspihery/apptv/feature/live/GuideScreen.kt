@@ -1,5 +1,10 @@
 package io.github.lucaspihery.apptv.feature.live
 
+import io.github.lucaspihery.apptv.core.designsystem.theme.GlassShapes
+import io.github.lucaspihery.apptv.core.designsystem.glass.GlassPanel
+import io.github.lucaspihery.apptv.core.designsystem.component.GlassButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.gestures.animateScrollBy
 import io.github.lucaspihery.apptv.core.designsystem.theme.GlassEffects
 import io.github.lucaspihery.apptv.core.designsystem.component.Splash
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -128,7 +133,22 @@ class GuideActions(
     val logout: () -> Unit = {},
     /** Catalogue indisponible : OK pour le redemander. */
     val reload: () -> Unit = {},
+    /** « Mes chaînes » : déplace la chaîne d'un cran, renvoie sa nouvelle position. */
+    val moveFavorite: (index: Int, delta: Int) -> Int = { i, _ -> i },
+    /** Appui long sur une catégorie : la masquer ou la réafficher. */
+    val toggleHidden: (CategoryItem) -> Unit = {},
+    /** Afficher (grisées) ou non les catégories masquées dans le panneau. */
+    val toggleShowHidden: () -> Unit = {},
 )
+
+/** Fenêtre ouverte au-dessus du guide (à la place de la grille). */
+private sealed interface GuideOverlay {
+    /** Appui long dans « Mes chaînes » : déplacer ou retirer. */
+    data class ChannelMenu(val index: Int, val channel: LiveChannel) : GuideOverlay
+
+    /** OK sur un programme à venir : sa fiche. */
+    data class ProgramInfo(val index: Int, val channel: LiveChannel, val program: Program) : GuideOverlay
+}
 
 internal const val SLOT_S = 30 * 60L
 private val NUMBER_COLUMN = 34.dp
@@ -191,6 +211,8 @@ private const val PROGRAMS_FADE_MS = 160
 private const val FOCUS_PIVOT = 0.3f
 
 private const val TOAST_MS = 1_800L
+private const val OVERLAY_SLIDE_MS = 200
+private val OVERLAY_SLIDE_DISTANCE = 64.dp
 private const val TOAST_ANIM_MS = 180
 
 /** Aperçu en chargement : le logo n'apparaît que si le chargement dure (pas de clignotement). */
@@ -240,7 +262,13 @@ fun GuideScreen(
     var panel by remember { mutableIntStateOf(panelAtStart) }
     var sheet by remember { mutableStateOf(Sheet.NONE) }
     // Ligne qui reprend le focus : la chaîne en lecture, ou celle d'où l'on a ouvert les panneaux.
-    var focusRow by remember(state.ready, state.channels) { mutableIntStateOf(state.playingIndex.coerceAtLeast(0)) }
+    // Suit le focus (une mise à jour du catalogue ne le renvoie pas ailleurs) ; remis sur la chaîne
+    // en lecture quand on change de liste.
+    var focusRow by remember(state.ready, state.categoryId) { mutableIntStateOf(state.playingIndex.coerceAtLeast(0)) }
+    var overlay by remember { mutableStateOf<GuideOverlay?>(null) }
+    // « Mes chaînes » : clé de la chaîne en cours de déplacement.
+    var moving by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val rowFocus = remember { FocusRequester() }
     // Clés stables : au changement de liste (catégorie, favori retiré), chaque ligne garde son état.
     val rowKeys = remember(state.channels) { uniqueKeys(state.channels) }
@@ -249,8 +277,8 @@ fun GuideScreen(
             list.scrollToItem((focusRow - 2).coerceAtLeast(0))
         }
     }
-    LaunchedEffect(panel, sheet, state.channels) {
-        if (panel != GuidePanel.NONE || sheet != Sheet.NONE) return@LaunchedEffect
+    LaunchedEffect(panel, sheet, overlay, state.channels) {
+        if (panel != GuidePanel.NONE || sheet != Sheet.NONE || overlay != null) return@LaunchedEffect
         // La ligne visée n'existe qu'après la première mesure de la liste.
         repeat(3) {
             withFrameNanos { }
@@ -261,6 +289,12 @@ fun GuideScreen(
     var toastText by remember { mutableStateOf("") }
     var toastVisible by remember { mutableStateOf(false) }
     var toastTick by remember { mutableIntStateOf(0) }
+    var toastStar by remember { mutableStateOf(false) }
+    fun notify(text: String, star: Boolean = false) {
+        toastText = text
+        toastStar = star
+        toastTick++
+    }
     LaunchedEffect(toastTick) {
         if (toastTick == 0) return@LaunchedEffect
         toastVisible = true
@@ -292,14 +326,35 @@ fun GuideScreen(
                 onAccount = { sheet = if (sheet == Sheet.ACCOUNT) Sheet.NONE else Sheet.ACCOUNT },
             )
             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
+                val shownOverlay = overlay
                 if (sheet != Sheet.NONE) {
                     SheetPanel(sheet, actions.logout, close = { sheet = Sheet.NONE })
+                } else if (shownOverlay != null) {
+                    OverlayPanel(
+                        overlay = shownOverlay,
+                        now = now,
+                        close = { overlay = null },
+                        watch = { i ->
+                            overlay = null
+                            actions.select(i)
+                        },
+                        startMove = { channel ->
+                            overlay = null
+                            moving = channel.key
+                        },
+                        remove = { channel ->
+                            overlay = null
+                            actions.toggleFavorite(channel)
+                            notify("Retiré de Mes chaînes", star = true)
+                        },
+                    )
                 } else {
                     SidePanels(
                         state = state,
                         panel = panel,
                         setPanel = { panel = it },
                         actions = actions,
+                        notify = { notify(it) },
                         modifier = Modifier
                             .offset { IntOffset((shift - CATEGORIES_WIDTH - MENU_WIDTH).roundToPx(), 0) }
                             .width(CATEGORIES_WIDTH + MENU_WIDTH)
@@ -337,7 +392,38 @@ fun GuideScreen(
                                     val (icon, title, text) = emptyMessage(state.categoryId)
                                     EmptyList(icon, title, text, onOk = {}) { panel = GuidePanel.CATEGORIES }
                                 }
-                                else -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                                else -> BoxWithConstraints(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .onPreviewKeyEvent { e ->
+                                            val key = moving ?: return@onPreviewKeyEvent false
+                                            when (e.key) {
+                                                Key.DirectionUp, Key.DirectionDown -> {
+                                                    if (e.type == KeyEventType.KeyDown) {
+                                                        val from = state.channels.indexOfFirst { it.key == key }
+                                                        if (from >= 0) {
+                                                            val delta = if (e.key == Key.DirectionUp) -1 else 1
+                                                            val to = actions.moveFavorite(from, delta)
+                                                            if (to != from) {
+                                                                focusRow = to
+                                                                scope.launch { list.keepVisible(to, delta) }
+                                                            }
+                                                        }
+                                                    }
+                                                    true
+                                                }
+                                                Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Back -> {
+                                                    if (e.type == KeyEventType.KeyUp) {
+                                                        moving = null
+                                                        notify("Ordre de Mes chaînes enregistré")
+                                                    }
+                                                    true
+                                                }
+                                                Key.DirectionLeft, Key.DirectionRight -> true
+                                                else -> false
+                                            }
+                                        },
+                                ) {
                                     // Échelle calculée une fois pour toute la grille (pas une mesure par ligne).
                                     val perSecond = metrics.perSecond(maxWidth)
                                     Column(Modifier.fillMaxSize()) {
@@ -368,13 +454,23 @@ fun GuideScreen(
                                                     playing = index == state.playingIndex,
                                                     favorite = channel.key in state.favorites,
                                                     modifier = if (index == focusRow) Modifier.focusRequester(rowFocus) else Modifier,
-                                                    onFocused = { focused = it },
+                                                    onFocused = {
+                                                        focused = it
+                                                        focusRow = it.index
+                                                    },
+                                                    moving = channel.key == moving,
+                                                    onFutureProgram = { program ->
+                                                        overlay = GuideOverlay.ProgramInfo(index, channel, program)
+                                                    },
                                                     onClick = { actions.select(index) },
                                                     onLongClick = {
-                                                        val adding = channel.key !in state.favorites
-                                                        actions.toggleFavorite(channel)
-                                                        toastText = if (adding) "Ajouté à Mes chaînes" else "Retiré de Mes chaînes"
-                                                        toastTick++
+                                                        if (state.categoryId == VirtualCategories.FAVORITES) {
+                                                            overlay = GuideOverlay.ChannelMenu(index, channel)
+                                                        } else {
+                                                            val adding = channel.key !in state.favorites
+                                                            actions.toggleFavorite(channel)
+                                                            notify(if (adding) "Ajouté à Mes chaînes" else "Retiré de Mes chaînes", star = true)
+                                                        }
                                                     },
                                                     onLeftEdge = {
                                                         focusRow = index
@@ -394,19 +490,19 @@ fun GuideScreen(
             }
         }
         AnimatedVisibility(
-            visible = toastVisible,
+            visible = toastVisible || moving != null,
             enter = fadeIn(tween(TOAST_ANIM_MS)) + slideInVertically(tween(TOAST_ANIM_MS)) { it / 2 },
             exit = fadeOut(tween(TOAST_ANIM_MS)),
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
         ) {
-            Toast(toastText)
+            if (moving != null) Toast("Haut / bas : déplacer · OK : terminer", star = false) else Toast(toastText, toastStar)
         }
     }
 }
 
 /** Petit message en bas de l'écran : aplat sombre, sans ombre ni flou. */
 @Composable
-private fun Toast(text: String) {
+private fun Toast(text: String, star: Boolean) {
     val p = Glass.palette
     val shape = RoundedCornerShape(50)
     Row(
@@ -418,9 +514,116 @@ private fun Toast(text: String) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(AppIcons.Favorites, contentDescription = null, tint = p.accent.color, modifier = Modifier.size(18.dp))
+        if (star) Icon(AppIcons.Favorites, contentDescription = null, tint = p.accent.color, modifier = Modifier.size(18.dp))
         Text(text, style = MaterialTheme.typography.labelLarge, color = Color.White)
     }
+}
+
+/**
+ * Fenêtre au-dessus du guide, à droite (comme Paramètres) : menu d'une chaîne de « Mes
+ * chaînes » ou fiche d'un programme. Elle glisse depuis la droite ; retour la ferme.
+ */
+@Composable
+private fun OverlayPanel(
+    overlay: GuideOverlay,
+    now: Long,
+    close: () -> Unit,
+    watch: (index: Int) -> Unit,
+    startMove: (LiveChannel) -> Unit,
+    remove: (LiveChannel) -> Unit,
+) {
+    val p = Glass.palette
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(overlay) {
+        repeat(3) {
+            withFrameNanos { }
+            if (runCatching { focus.requestFocus() }.isSuccess) return@LaunchedEffect
+        }
+    }
+    val slide = remember { Animatable(1f) }
+    LaunchedEffect(Unit) { slide.animateTo(0f, tween(OVERLAY_SLIDE_MS, easing = FastOutSlowInEasing)) }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                translationX = slide.value * OVERLAY_SLIDE_DISTANCE.toPx()
+                alpha = 1f - slide.value
+            }
+            .onPreviewKeyEvent {
+                if (it.key != Key.Back) return@onPreviewKeyEvent false
+                if (it.type == KeyEventType.KeyUp) close()
+                true
+            },
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        GlassPanel(Modifier.width(560.dp), shape = GlassShapes.card, contentPadding = 24.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                when (overlay) {
+                    is GuideOverlay.ChannelMenu -> {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            ChannelLogo(overlay.channel, 64.dp, 40.dp)
+                            Text(overlay.channel.name, style = MaterialTheme.typography.headlineMedium, color = p.content, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(
+                            "Déplacer : haut et bas changent sa place dans Mes chaînes.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = p.contentMuted,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GlassButton(text = "Déplacer", onClick = { startMove(overlay.channel) }, modifier = Modifier.focusRequester(focus))
+                            GlassButton(text = "Retirer de Mes chaînes", onClick = { remove(overlay.channel) })
+                            GlassButton(text = "Annuler", onClick = close)
+                        }
+                    }
+                    is GuideOverlay.ProgramInfo -> {
+                        val program = overlay.program
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            ChannelLogo(overlay.channel, 56.dp, 34.dp)
+                            Text(overlay.channel.name, style = MaterialTheme.typography.titleMedium, color = p.contentMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(program.title, style = MaterialTheme.typography.headlineMedium, color = p.content, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "${formatDay(program.start)} · ${formatTime(program.start)} – ${formatTime(program.end)} · ${durationLabel(program.end - program.start)} · ${timing(program, now)}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = p.accent.color,
+                        )
+                        Text(
+                            program.description?.takeIf { it.isNotBlank() } ?: "Pas de description pour ce programme.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = p.content.copy(alpha = 0.85f),
+                            maxLines = 10,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
+                            GlassButton(text = "Regarder la chaîne", onClick = { watch(overlay.index) }, modifier = Modifier.focusRequester(focus))
+                            GlassButton(text = "Fermer", onClick = close)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** « 1 h 45 » ou « 50 min ». */
+private fun durationLabel(seconds: Long): String {
+    val m = (seconds / 60).coerceAtLeast(1)
+    return if (m < 60) "$m min" else "${m / 60} h ${(m % 60).toString().padStart(2, '0')}"
+}
+
+/**
+ * Déplacement dans « Mes chaînes » : la ligne déplacée reste visible (la liste suit d'une
+ * ligne quand elle approche d'un bord).
+ */
+private suspend fun LazyListState.keepVisible(index: Int, delta: Int) {
+    val info = layoutInfo
+    val visible = info.visibleItemsInfo
+    if (visible.isEmpty()) return
+    val first = visible.first().index
+    val last = visible.last().index
+    if (index in (first + 2)..(last - 2)) return
+    val step = visible.first().size + info.mainAxisItemSpacing
+    animateScrollBy(delta * step.toFloat())
 }
 
 /** Icône, titre et explication d'une liste vide, selon la catégorie. */
@@ -524,6 +727,7 @@ private fun SidePanels(
     panel: Int,
     setPanel: (Int) -> Unit,
     actions: GuideActions,
+    notify: (String) -> Unit,
     modifier: Modifier,
 ) {
     val p = Glass.palette
@@ -612,10 +816,20 @@ private fun SidePanels(
                 modifier = Modifier.throttleKeyRepeat(),
             ) {
                 itemsIndexed(categories, key = { _, c -> c.id ?: "@all" }) { i, c ->
+                    val canHide = c.id != null && c.id != VirtualCategories.FAVORITES && c.id != VirtualCategories.HISTORY
                     GlassClickable(
                         onClick = {
                             if (c.id != state.categoryId) actions.selectCategory(c.id)
                             setPanel(GuidePanel.NONE)
+                        },
+                        // Appui long : masquer la catégorie (ou la réafficher si elle l'est).
+                        onLongClick = if (canHide) {
+                            {
+                                actions.toggleHidden(c)
+                                notify(if (c.hidden) "« ${c.name} » réaffichée" else "« ${c.name} » masquée. Appui long pour annuler.")
+                            }
+                        } else {
+                            null
                         },
                         selected = c.id == state.categoryId,
                         focusedScale = 1.02f,
@@ -635,11 +849,35 @@ private fun SidePanels(
                                 color = Color.Unspecified,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).graphicsLayer { alpha = if (c.hidden) 0.45f else 1f },
                             )
-                            if (c.count >= 0) {
+                            if (c.hidden) {
+                                Text("masquée", style = MaterialTheme.typography.labelMedium, color = p.contentMuted)
+                            } else if (c.count >= 0) {
                                 Text(c.count.toString(), style = MaterialTheme.typography.labelMedium, color = p.contentMuted)
                             }
+                        }
+                    }
+                }
+                if (state.hiddenCount > 0) {
+                    item(key = "@masquees") {
+                        GlassClickable(
+                            onClick = actions.toggleShowHidden,
+                            focusedScale = 1.02f,
+                            focusedGlow = false,
+                            quiet = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                                .focusProperties { canFocus = panel == GuidePanel.CATEGORIES },
+                        ) {
+                            Text(
+                                if (state.showHidden) "Cacher les catégories masquées" else "Voir les catégories masquées (${state.hiddenCount})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.contentMuted,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            )
                         }
                     }
                 }
@@ -874,6 +1112,10 @@ internal fun GuideRow(
     onLongClick: () -> Unit,
     onLeftEdge: (() -> Unit)? = null,
     focusEnabled: Boolean = true,
+    /** En cours de déplacement (« Mes chaînes ») : cadre d'accent. */
+    moving: Boolean = false,
+    /** OK sur un programme à venir : sa fiche (sinon OK lance la chaîne). */
+    onFutureProgram: ((Program) -> Unit)? = null,
 ) {
     val accent = Glass.palette.accent.color
     val programs by rememberPrograms(epg, channel, EpgRepository.GRID)
@@ -915,6 +1157,7 @@ internal fun GuideRow(
             .fillMaxWidth()
             .height(ROW_HEIGHT)
             .testTag(GuideTags.ROW)
+            .then(if (moving) Modifier.border(2.dp, accent, CELL_SHAPE) else Modifier)
             .clip(CELL_SHAPE)
             .drawBehind {
                 val g = glow
@@ -963,7 +1206,14 @@ internal fun GuideRow(
                                 onLongClick()
                             }
                         } else if (e.type == KeyEventType.KeyUp) {
-                            if (pressed && !longPressed) onClick()
+                            if (pressed && !longPressed) {
+                                val program = visible.getOrNull(selected)
+                                if (onFutureProgram != null && program != null && program.start > now) {
+                                    onFutureProgram(program)
+                                } else {
+                                    onClick()
+                                }
+                            }
                             pressed = false
                         }
                         true
