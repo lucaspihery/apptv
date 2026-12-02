@@ -1,5 +1,22 @@
 package io.github.lucaspihery.apptv.feature.live
 
+import io.github.lucaspihery.apptv.core.designsystem.theme.GlassEffects
+import io.github.lucaspihery.apptv.core.designsystem.component.Splash
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -173,6 +190,16 @@ private const val PROGRAMS_FADE_MS = 160
 /** Défilement à focus fixe : la ligne focalisée se place à cette hauteur de la grille (0 = haut). */
 private const val FOCUS_PIVOT = 0.3f
 
+private const val TOAST_MS = 1_800L
+private const val TOAST_ANIM_MS = 180
+
+/** Aperçu en chargement : le logo n'apparaît que si le chargement dure (pas de clignotement). */
+internal const val TUNING_FADE_MS = 160
+internal const val TUNING_DELAY_MS = 150
+
+private const val ROW_GLOW_MS = 140
+private const val LOGO_FOCUS_SCALE = 1.1f
+
 /**
  * Écran principal : le guide des programmes, avec le nom de l'appli en haut à gauche et les
  * boutons (recherche, paramètres, compte) en haut à droite. En dessous : mini lecteur (absent
@@ -202,6 +229,8 @@ fun GuideScreen(
      * du plein écran (le guide quitte alors la composition).
      */
     list: LazyListState = rememberLazyListState(initialFirstVisibleItemIndex = (state.playingIndex - 2).coerceAtLeast(0)),
+    /** Position du mini lecteur à l'écran (pixels de la fenêtre), pour l'agrandir vers le plein écran. */
+    onPreviewBounds: (Rect) -> Unit = {},
 ) {
     val metrics = GuideMetrics.FULL
     val now by rememberNowSeconds()
@@ -228,6 +257,16 @@ fun GuideScreen(
             if (runCatching { rowFocus.requestFocus() }.isSuccess) return@LaunchedEffect
         }
     }
+    // Message discret après un appui long (« Ajouté à Mes chaînes »).
+    var toastText by remember { mutableStateOf("") }
+    var toastVisible by remember { mutableStateOf(false) }
+    var toastTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(toastTick) {
+        if (toastTick == 0) return@LaunchedEffect
+        toastVisible = true
+        delay(TOAST_MS)
+        toastVisible = false
+    }
     val shift by animateDpAsState(
         targetValue = when (panel) {
             GuidePanel.NONE -> 0.dp
@@ -239,6 +278,11 @@ fun GuideScreen(
     )
 
     GlassBackground {
+        if (!state.ready) {
+            // Catalogue en cours de chargement : écran de démarrage plutôt qu'une grille vide.
+            Splash()
+            return@GlassBackground
+        }
         Column(Modifier.fillMaxSize().overscanPadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             TopBar(
                 searchSelected = false,
@@ -270,16 +314,28 @@ fun GuideScreen(
                         Row(Modifier.fillMaxWidth().height(PREVIEW_HEIGHT), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                             // Pas encore de chaîne lancée : pas de cadre vide, les informations prennent la place.
                             if (state.channel != null) {
-                                PreviewFrame(state, preview, Modifier.fillMaxHeight().aspectRatio(16f / 9f))
+                                PreviewFrame(
+                                    state,
+                                    preview,
+                                    Modifier
+                                        .fillMaxHeight()
+                                        .aspectRatio(16f / 9f)
+                                        .onGloballyPositioned { onPreviewBounds(it.boundsInRoot()) },
+                                )
                             }
                             Details({ focused }, state, now, Modifier.weight(1f).fillMaxHeight())
                         }
                         Box(Modifier.fillMaxWidth().weight(1f)) {
                             when {
-                                !state.ready -> Hint("Chargement…")
-                                state.loadError != null -> EmptyList(state.loadError, onOk = actions.reload) { panel = GuidePanel.CATEGORIES }
-                                state.channels.isEmpty() -> EmptyList("Aucune chaîne dans cette liste. Gauche : catégories.", onOk = {}) {
-                                    panel = GuidePanel.CATEGORIES
+                                state.loadError != null -> EmptyList(
+                                    icon = AppIcons.Warning,
+                                    title = "Chaînes indisponibles",
+                                    text = state.loadError,
+                                    onOk = actions.reload,
+                                ) { panel = GuidePanel.CATEGORIES }
+                                state.channels.isEmpty() -> {
+                                    val (icon, title, text) = emptyMessage(state.categoryId)
+                                    EmptyList(icon, title, text, onOk = {}) { panel = GuidePanel.CATEGORIES }
                                 }
                                 else -> BoxWithConstraints(Modifier.fillMaxSize()) {
                                     // Échelle calculée une fois pour toute la grille (pas une mesure par ligne).
@@ -291,7 +347,9 @@ fun GuideScreen(
                                             state = list,
                                             verticalArrangement = Arrangement.spacedBy(ROW_GAP),
                                             contentPadding = PaddingValues(vertical = 4.dp),
-                                            modifier = Modifier.throttleKeyRepeat(),
+                                            modifier = Modifier
+                                                .throttleKeyRepeat()
+                                                .fadingEdges(list, enabled = Glass.effects != GlassEffects.REDUCED),
                                         ) {
                                             itemsIndexed(
                                                 state.channels,
@@ -312,7 +370,12 @@ fun GuideScreen(
                                                     modifier = if (index == focusRow) Modifier.focusRequester(rowFocus) else Modifier,
                                                     onFocused = { focused = it },
                                                     onClick = { actions.select(index) },
-                                                    onLongClick = { actions.toggleFavorite(channel) },
+                                                    onLongClick = {
+                                                        val adding = channel.key !in state.favorites
+                                                        actions.toggleFavorite(channel)
+                                                        toastText = if (adding) "Ajouté à Mes chaînes" else "Retiré de Mes chaînes"
+                                                        toastTick++
+                                                    },
                                                     onLeftEdge = {
                                                         focusRow = index
                                                         panel = GuidePanel.CATEGORIES
@@ -330,12 +393,88 @@ fun GuideScreen(
                 }
             }
         }
+        AnimatedVisibility(
+            visible = toastVisible,
+            enter = fadeIn(tween(TOAST_ANIM_MS)) + slideInVertically(tween(TOAST_ANIM_MS)) { it / 2 },
+            exit = fadeOut(tween(TOAST_ANIM_MS)),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp),
+        ) {
+            Toast(toastText)
+        }
     }
 }
 
+/** Petit message en bas de l'écran : aplat sombre, sans ombre ni flou. */
+@Composable
+private fun Toast(text: String) {
+    val p = Glass.palette
+    val shape = RoundedCornerShape(50)
+    Row(
+        Modifier
+            .clip(shape)
+            .background(Color.Black.copy(alpha = 0.72f))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), shape)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(AppIcons.Favorites, contentDescription = null, tint = p.accent.color, modifier = Modifier.size(18.dp))
+        Text(text, style = MaterialTheme.typography.labelLarge, color = Color.White)
+    }
+}
+
+/** Icône, titre et explication d'une liste vide, selon la catégorie. */
+private fun emptyMessage(categoryId: String?): Triple<ImageVector, String, String> = when (categoryId) {
+    VirtualCategories.FAVORITES -> Triple(
+        AppIcons.Favorites,
+        "Mes chaînes est vide",
+        "Appui long sur OK sur une chaîne pour l'ajouter ici. Gauche : catégories.",
+    )
+    VirtualCategories.HISTORY -> Triple(
+        AppIcons.History,
+        "Aucune chaîne regardée",
+        "Les chaînes regardées plus de quelques secondes apparaîtront ici. Gauche : catégories.",
+    )
+    else -> Triple(AppIcons.Live, "Aucune chaîne dans cette catégorie", "Gauche : catégories.")
+}
+
+/**
+ * Fondu des bords de la grille : les lignes s'effacent en haut et en bas au lieu d'être
+ * coupées net (seulement du côté où la liste peut encore défiler). Un seul calque pour la
+ * liste, masqué par deux dégradés ; rien en effets réduits.
+ */
+private fun Modifier.fadingEdges(list: LazyListState, enabled: Boolean, top: Dp = 20.dp, bottom: Dp = 36.dp): Modifier =
+    if (!enabled) {
+        this
+    } else {
+        this
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val t = if (list.canScrollBackward) top.toPx() else 0f
+                val b = if (list.canScrollForward) bottom.toPx() else 0f
+                if (t > 0f) {
+                    drawRect(
+                        Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, startY = 0f, endY = t),
+                        size = Size(size.width, t),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+                if (b > 0f) {
+                    val y = size.height - b
+                    drawRect(
+                        Brush.verticalGradient(0f to Color.Black, 1f to Color.Transparent, startY = y, endY = size.height),
+                        topLeft = Offset(0f, y),
+                        size = Size(size.width, b),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+            }
+    }
+
 /** Liste vide : rien à focaliser, mais gauche doit quand même ouvrir les catégories. */
 @Composable
-private fun EmptyList(text: String, onOk: () -> Unit, openCategories: () -> Unit) {
+private fun EmptyList(icon: ImageVector, title: String, text: String, onOk: () -> Unit, openCategories: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     Box(
@@ -356,9 +495,21 @@ private fun EmptyList(text: String, onOk: () -> Unit, openCategories: () -> Unit
                     else -> false
                 }
             }
-            .focusable(),
+            .focusable()
+            .padding(top = 32.dp),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        Hint(text)
+        val p = Glass.palette
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                Modifier.size(64.dp).clip(CircleShape).background(p.accent.color.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = p.accent.color, modifier = Modifier.size(30.dp))
+            }
+            Text(title, style = MaterialTheme.typography.titleLarge, color = p.content)
+            Text(text, style = MaterialTheme.typography.bodyLarge, color = p.contentMuted)
+        }
     }
 }
 
@@ -525,11 +676,6 @@ private fun MenuItem(
     }
 }
 
-@Composable
-private fun Hint(text: String) {
-    Text(text, style = MaterialTheme.typography.bodyLarge, color = Glass.palette.contentMuted, modifier = Modifier.padding(8.dp))
-}
-
 /** Cadre du mini lecteur. Fond noir sous l'image (TextureView), jamais de flou. */
 @Composable
 private fun PreviewFrame(state: PlayerUiState, preview: @Composable (Modifier) -> Unit, modifier: Modifier) {
@@ -542,10 +688,17 @@ private fun PreviewFrame(state: PlayerUiState, preview: @Composable (Modifier) -
         contentAlignment = Alignment.Center,
     ) {
         preview(Modifier.fillMaxSize())
+        val channel = state.channel
+        AnimatedVisibility(
+            visible = channel != null && state.buffering && state.error == null,
+            enter = fadeIn(tween(TUNING_FADE_MS, delayMillis = TUNING_DELAY_MS)),
+            exit = fadeOut(tween(TUNING_FADE_MS)),
+        ) {
+            if (channel != null) TuningOverlay(channel, compact = true, Modifier.fillMaxSize())
+        }
         val message = when {
-            state.channel == null -> "OK sur une chaîne pour l'aperçu"
+            channel == null -> "OK sur une chaîne pour l'aperçu"
             state.error != null -> state.error
-            state.buffering -> "Chargement…"
             else -> null
         }
         if (message != null) {
@@ -634,7 +787,7 @@ private fun Details(focused: () -> GuideFocus?, state: PlayerUiState, now: Long,
             )
             val isPlaying = f.index >= 0 && f.index == state.playingIndex
             if (isPlaying) {
-                QualityBadges(state.quality ?: remember(f.channel.name) { StreamQuality.fromName(f.channel.name) })
+                QualityBadges(state.quality ?: remember(f.channel.name) { StreamQuality.fromName(f.channel.name) }, animate = true)
             }
             Spacer(Modifier.weight(1f))
             Text(
@@ -722,12 +875,15 @@ internal fun GuideRow(
     onLeftEdge: (() -> Unit)? = null,
     focusEnabled: Boolean = true,
 ) {
+    val accent = Glass.palette.accent.color
     val programs by rememberPrograms(epg, channel, EpgRepository.GRID)
     val windowEnd = windowStart + metrics.windowS
     val visible = remember(programs, windowStart) {
         programs.orEmpty().filter { it.end > windowStart && it.start < windowEnd && it.end > it.start }
     }
     var hasFocus by remember { mutableStateOf(false) }
+    // Halo de la ligne focalisée : apparaît en fondu, lu au dessin seulement.
+    val glow by animateFloatAsState(if (hasFocus) 1f else 0f, tween(ROW_GLOW_MS), label = "halo")
     var selected by remember { mutableIntStateOf(0) }
     // OK : on ne réagit au relâchement que si l'appui a commencé ici (l'OK qui ouvre le guide
     // depuis le plein écran ne doit pas lancer la chaîne focalisée à l'arrivée).
@@ -760,7 +916,19 @@ internal fun GuideRow(
             .height(ROW_HEIGHT)
             .testTag(GuideTags.ROW)
             .clip(CELL_SHAPE)
-            .background(if (hasFocus) Color.White.copy(alpha = 0.06f) else Color.Transparent)
+            .drawBehind {
+                val g = glow
+                if (g <= 0f) return@drawBehind
+                // Lueur d'accent qui part de la gauche, et un trait d'accent sur le bord.
+                drawRect(
+                    Brush.horizontalGradient(
+                        0f to accent.copy(alpha = 0.28f * g),
+                        0.4f to accent.copy(alpha = 0.08f * g),
+                        1f to Color.White.copy(alpha = 0.05f * g),
+                    ),
+                )
+                drawRect(accent.copy(alpha = g), size = Size(3.dp.toPx(), size.height))
+            }
             .onFocusChanged {
                 if (it.isFocused && !hasFocus) selected = programAt(cursor.time)
                 hasFocus = it.isFocused
@@ -824,6 +992,27 @@ internal fun GuideRow(
     }
 }
 
+/**
+ * Étoile des favoris. [pop] : elle vient d'être ajoutée (appui long) et « saute », agrandie
+ * puis ramenée par un ressort. Au défilement, elle s'affiche sans animation.
+ */
+@Composable
+private fun FavoriteStar(color: Color, pop: Boolean) {
+    val scale = remember { Animatable(if (pop) 0.3f else 1f) }
+    LaunchedEffect(Unit) {
+        if (scale.value < 1f) scale.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = Spring.StiffnessMediumLow))
+    }
+    Text(
+        "★",
+        style = MaterialTheme.typography.labelLarge,
+        color = color,
+        modifier = Modifier.graphicsLayer {
+            scaleX = scale.value
+            scaleY = scale.value
+        },
+    )
+}
+
 @Composable
 private fun ChannelHeader(index: Int, channel: LiveChannel, playing: Boolean, favorite: Boolean, rowFocused: Boolean, width: Dp) {
     val p = Glass.palette
@@ -840,7 +1029,11 @@ private fun ChannelHeader(index: Int, channel: LiveChannel, playing: Boolean, fa
             maxLines = 1,
             modifier = Modifier.width(NUMBER_COLUMN).padding(start = 4.dp),
         )
-        ChannelLogo(channel, 46.dp, 30.dp)
+        // Favori au dernier affichage : l'étoile ne « saute » que si elle vient d'être ajoutée.
+        val wasFavorite = remember { BooleanArray(1) { favorite } }
+        SideEffect { wasFavorite[0] = favorite }
+        val logoScale by animateFloatAsState(if (rowFocused) LOGO_FOCUS_SCALE else 1f, tween(ROW_GLOW_MS), label = "logo")
+        Box(Modifier.graphicsLayer { scaleX = logoScale; scaleY = logoScale }) { ChannelLogo(channel, 46.dp, 30.dp) }
         Text(
             channel.name,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (rowFocused || playing) FontWeight.Bold else FontWeight.Normal),
@@ -849,7 +1042,7 @@ private fun ChannelHeader(index: Int, channel: LiveChannel, playing: Boolean, fa
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (favorite) Text("★", style = MaterialTheme.typography.labelLarge, color = accent)
+        if (favorite) FavoriteStar(accent, pop = !wasFavorite[0])
         if (playing) Text("▶", style = MaterialTheme.typography.labelMedium, color = accent)
     }
 }

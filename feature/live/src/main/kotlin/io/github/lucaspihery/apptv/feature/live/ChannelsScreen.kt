@@ -1,5 +1,6 @@
 package io.github.lucaspihery.apptv.feature.live
 
+import io.github.lucaspihery.apptv.core.designsystem.component.Wordmark
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -47,14 +48,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Icon
@@ -200,15 +196,7 @@ internal fun TopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            buildAnnotatedString {
-                append("App")
-                withStyle(SpanStyle(color = p.accent.color)) { append("TV") }
-            },
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp),
-            color = p.content,
-            modifier = Modifier.padding(start = 4.dp),
-        )
+        Wordmark(MaterialTheme.typography.titleLarge, Modifier.padding(start = 4.dp))
         Spacer(Modifier.weight(1f))
         Text(formatTime(now), style = MaterialTheme.typography.labelLarge, color = p.contentMuted)
         Spacer(Modifier.width(4.dp))

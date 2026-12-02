@@ -183,6 +183,24 @@ class ScreenPreviewsTest {
         shoot("10-accueil-sans-chaine")
     }
 
+    @Test
+    fun mes_chaines_vide() {
+        val empty = guideState().copy(channel = null, playingIndex = -1, channels = emptyList(), categoryId = VirtualCategories.FAVORITES)
+        compose.setContent {
+            ApptvTheme { GuideScreen(empty, epg, { Box(it) }, GuideActions({}, {})) }
+        }
+        shoot("11-mes-chaines-vide")
+    }
+
+    @Test
+    fun chaines_indisponibles() {
+        val failed = guideState().copy(channel = null, playingIndex = -1, channels = emptyList(), loadError = "Serveur injoignable. OK pour réessayer.")
+        compose.setContent {
+            ApptvTheme { GuideScreen(failed, epg, { Box(it) }, GuideActions({}, {})) }
+        }
+        shoot("12-chaines-indisponibles")
+    }
+
     private fun guideState() = PlayerUiState(
         channel = channels[1],
         position = 2,

@@ -103,6 +103,20 @@ object AppIcons {
         }
     }
 
+    /** Alerte : triangle et point d'exclamation (réseau, catalogue indisponible). */
+    val Warning: ImageVector by lazy {
+        icon("warning") {
+            moveTo(12f, 3.5f)
+            lineTo(21.5f, 20f)
+            lineTo(2.5f, 20f)
+            close()
+            moveTo(12f, 9.5f)
+            lineTo(12f, 14f)
+            moveTo(12f, 17.2f)
+            lineTo(12f, 17.3f)
+        }
+    }
+
     private fun icon(name: String, block: PathBuilder.() -> Unit): ImageVector =
         ImageVector.Builder(name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
             .path(

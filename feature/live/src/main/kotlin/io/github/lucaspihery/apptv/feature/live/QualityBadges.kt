@@ -6,7 +6,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -18,6 +23,7 @@ import io.github.lucaspihery.apptv.core.data.live.StreamQuality
 import io.github.lucaspihery.apptv.core.designsystem.theme.Glass
 
 private val BadgeShape = RoundedCornerShape(5.dp)
+private const val BADGE_FADE_MS = 220
 /**
  * Pastilles de qualité : définition (4K, QHD, FHD, HD, SD) et images par seconde.
  * Couleurs tirées du thème (accent et blancs translucides), comme le reste de l'interface :
@@ -25,14 +31,21 @@ private val BadgeShape = RoundedCornerShape(5.dp)
  * Simples aplats (aucune ombre) : peu coûteux, même dans une longue liste.
  */
 @Composable
-fun QualityBadges(quality: StreamQuality?, modifier: Modifier = Modifier) {
+fun QualityBadges(
+    quality: StreamQuality?,
+    modifier: Modifier = Modifier,
+    /** Fondu à l'arrivée (et à chaque nouvelle mesure). Pas dans les listes : rien ne doit clignoter au défilement. */
+    animate: Boolean = false,
+) {
     if (quality == null) return
     val resolution = quality.resolutionLabel
     val fps = quality.fpsLabel
     if (resolution == null && fps == null) return
     val accent = Glass.palette.accent.color
     val muted = Color.White.copy(alpha = 0.72f)
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    val fade = remember(quality) { Animatable(if (animate) 0f else 1f) }
+    LaunchedEffect(quality) { if (fade.value < 1f) fade.animateTo(1f, tween(BADGE_FADE_MS)) }
+    Row(modifier.graphicsLayer { alpha = fade.value }, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (resolution != null) {
             when {
                 quality.height >= 2000 -> Badge(resolution, Color.White, fill = accent, border = accent)
