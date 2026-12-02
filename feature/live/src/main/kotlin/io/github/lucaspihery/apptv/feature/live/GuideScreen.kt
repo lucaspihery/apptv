@@ -196,6 +196,13 @@ internal object GuidePanel {
 
 private val MENU_WIDTH = 200.dp
 private val CATEGORIES_WIDTH = 270.dp
+
+/**
+ * Marge à gauche de chaque panneau. Ouvert, un panneau est collé au bord de la zone qui le
+ * rogne (clipToBounds) : sans cette marge, l'élément agrandi au focus et sa bordure
+ * d'accent débordent à gauche et sont coupés.
+ */
+private val PANEL_EDGE = 8.dp
 private const val PANEL_ANIM_MS = 220
 private const val CATEGORY_SETTLE_MS = 300L
 private const val DETAILS_FADE_MS = 160
@@ -780,7 +787,7 @@ private fun SidePanels(
             Modifier
                 .width(MENU_WIDTH)
                 .fillMaxHeight()
-                .padding(end = 12.dp)
+                .padding(start = PANEL_EDGE, end = 12.dp - PANEL_EDGE)
                 .onPreviewKeyEvent { keys(it, GuidePanel.MENU) },
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -804,7 +811,7 @@ private fun SidePanels(
             Modifier
                 .width(CATEGORIES_WIDTH)
                 .fillMaxHeight()
-                .padding(end = 16.dp)
+                .padding(start = PANEL_EDGE, end = 16.dp)
                 .onPreviewKeyEvent { keys(it, GuidePanel.CATEGORIES) },
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
