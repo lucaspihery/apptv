@@ -124,6 +124,9 @@ fun PlayerRoute(
         onDispose { if (fullscreen) window?.setBackgroundDrawable(previous) }
     }
 
+    // Fréquence de l'écran calée sur celle du flux (50 Hz pour les chaînes françaises).
+    MatchDisplayRefreshRate(activity, state.frameRate)
+
     // Le bandeau s'affiche à chaque changement de chaîne ou sur demande, puis disparaît.
     var bannerTick by remember { mutableIntStateOf(0) }
     var bannerVisible by remember { mutableStateOf(false) }
@@ -222,7 +225,7 @@ fun PlayerRoute(
                     }
                     .focusable(),
             ) {
-                FullscreenVideo(viewModel.player)
+                FullscreenVideo(viewModel.player, state.videoAspect)
                 // Zapping : logo et nom de la chaîne (qui pulsent) au lieu d'une image noire ou figée.
                 AnimatedVisibility(
                     visible = state.channel != null && state.buffering && state.error == null,
@@ -246,7 +249,7 @@ fun PlayerRoute(
                 state = state,
                 epg = viewModel.epg,
                 preview = { modifier ->
-                    if (state.channel != null) MiniVideo(viewModel.player, modifier) { miniView[0] = it } else Box(modifier)
+                    if (state.channel != null) MiniVideo(viewModel.player, state.videoAspect, modifier) { miniView[0] = it } else Box(modifier)
                 },
                 actions = GuideActions(
                     select = { i ->
@@ -335,18 +338,18 @@ internal fun TuningOverlay(channel: LiveChannel, compact: Boolean, modifier: Mod
 
 /** Sortie plein écran : `SurfaceView` (résolution native, HDR, changement de fréquence). */
 @Composable
-private fun FullscreenVideo(player: ExoPlayer) {
+private fun FullscreenVideo(player: ExoPlayer, aspect: Float) {
     AndroidView(
         factory = { ctx -> SurfaceView(ctx).also { player.setVideoSurfaceView(it) } },
         // N'efface la sortie que si c'est encore celle-ci (ExoPlayer compare la vue).
         onRelease = { player.clearVideoSurfaceView(it) },
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().letterbox(aspect).fitVideo(aspect),
     )
 }
 
 /** Sortie du mini lecteur : `TextureView`, qui se dessine dans l'interface (coins, superposition). */
 @Composable
-private fun MiniVideo(player: ExoPlayer, modifier: Modifier, onView: (TextureView?) -> Unit) {
+private fun MiniVideo(player: ExoPlayer, aspect: Float, modifier: Modifier, onView: (TextureView?) -> Unit) {
     AndroidView(
         factory = { ctx ->
             TextureView(ctx).also {
@@ -358,7 +361,8 @@ private fun MiniVideo(player: ExoPlayer, modifier: Modifier, onView: (TextureVie
             player.clearVideoTextureView(it)
             onView(null)
         },
-        modifier = modifier,
+        // Le cadre du mini lecteur est déjà noir : pas de bandes à dessiner.
+        modifier = modifier.fitVideo(aspect),
     )
 }
 
