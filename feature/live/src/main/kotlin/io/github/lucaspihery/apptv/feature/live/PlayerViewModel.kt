@@ -11,6 +11,11 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Format
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -68,7 +73,27 @@ data class PlayerUiState(
     /** Nombre de catégories masquées, et si elles sont affichées (grisées) dans le panneau. */
     val hiddenCount: Int = 0,
     val showHidden: Boolean = false,
+    /** Proportions de l'image affichée (largeur / hauteur, pixels non carrés compris), 0 si inconnues. */
+    val videoAspect: Float = 0f,
+    /**
+     * Images par seconde du flux, pour caler la fréquence de l'écran. Annoncée par le flux dès le
+     * début, sinon mesurée. Gardée d'une chaîne à l'autre jusqu'à la suivante (pas de
+     * changement de mode d'affichage à chaque zapping).
+     */
+    val frameRate: Float? = null,
 )
+
+/**
+ * Proportions de l'image à l'écran, 0 si inconnues (la vidéo prend alors tout l'écran).
+ * Une SD (720 × 576 ou 480) sans forme de pixel annoncée est presque toujours du 16:9
+ * anamorphosé : on la laisse occuper l'écran plutôt que de l'afficher en 5:4.
+ */
+@OptIn(UnstableApi::class)
+internal fun displayAspect(size: VideoSize): Float {
+    if (size.width <= 0 || size.height <= 0) return 0f
+    if (size.width <= 720 && size.pixelWidthHeightRatio == 1f) return 0f
+    return size.width * size.pixelWidthHeightRatio / size.height
+}
 
 /** Entrées du panneau des catégories, avec le nombre de chaînes (pas de « Toutes les chaînes »). */
 internal fun categoryItems(c: LiveCatalog): List<CategoryItem> {
@@ -141,12 +166,38 @@ class PlayerViewModel @Inject constructor(
                 /* bufferForPlaybackAfterRebufferMs = */ 2_500,
             )
             .build()
-        ExoPlayer.Builder(context)
+        // Qualité d'abord. Par défaut, les flux adaptatifs (HLS à plusieurs débits) sont plafonnés
+        // à la définition que la TV annonce pour son interface (souvent 1080p sur une dalle 4K) :
+        // pas de plafond ici, la TV met à l'échelle elle-même.
+        val trackSelector = DefaultTrackSelector(context).apply {
+            setParameters(buildUponParameters().clearViewportSizeConstraints())
+        }
+        // Débit supposé au démarrage : élevé, pour commencer sur la meilleure variante HLS au lieu
+        // de monter palier par palier (la sélection redescend si le réseau ne suit pas).
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(INITIAL_BITRATE_ESTIMATE)
+            .build()
+        // Si le décodeur matériel préféré refuse le flux (4K, profil exotique), essayer le suivant
+        // plutôt que d'échouer.
+        val renderers = DefaultRenderersFactory(context).setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context, renderers)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http)))
+            .setTrackSelector(trackSelector)
+            .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(loadControl)
             .build()
             .apply {
                 playWhenReady = true
+                addAnalyticsListener(object : AnalyticsListener {
+                    override fun onVideoInputFormatChanged(
+                        eventTime: AnalyticsListener.EventTime,
+                        format: Format,
+                        decoderReuseEvaluation: DecoderReuseEvaluation?,
+                    ) {
+                        val fps = format.frameRate
+                        if (fps != Format.NO_VALUE.toFloat() && fps > 0f) _state.update { it.copy(frameRate = fps) }
+                    }
+                })
                 addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
                         _state.update { it.copy(buffering = state == Player.STATE_BUFFERING || state == Player.STATE_IDLE) }
@@ -157,6 +208,7 @@ class PlayerViewModel @Inject constructor(
                     }
 
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        _state.update { it.copy(videoAspect = displayAspect(videoSize)) }
                         // Changement de définition en cours de route (HLS adaptatif) : nouvelle mesure.
                         if (videoSize.height > 0 && _state.value.quality?.height != videoSize.height && isPlaying) measureQuality()
                     }
@@ -460,7 +512,9 @@ class PlayerViewModel @Inject constructor(
             val counted = if (elapsed > 0) (end - start) * 1000f / elapsed else Float.NaN
             val quality = StreamQuality(height, StreamQuality.snapFps(announced ?: counted), measured = true)
             if (_state.value.channel !== channel) return@launch
-            _state.update { it.copy(quality = quality) }
+            // Cadence non annoncée par le flux : la mesure sert aussi à caler la fréquence de l'écran.
+            val measuredRate = if (announced == null) quality.fps?.toFloat() else null
+            _state.update { it.copy(quality = quality, frameRate = measuredRate ?: it.frameRate) }
             history.recordQuality(channel, quality)
         }
     }
@@ -481,5 +535,7 @@ class PlayerViewModel @Inject constructor(
         private const val HISTORY_AFTER_MS = 5_000L
         private const val MEASURE_SETTLE_MS = 1_500L
         private const val MEASURE_WINDOW_MS = 3_000L
+        /** 25 Mbit/s : de quoi viser la 4K dès le départ sur un flux HLS adaptatif. */
+        private const val INITIAL_BITRATE_ESTIMATE = 25_000_000L
     }
 }

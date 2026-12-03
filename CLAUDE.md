@@ -54,6 +54,10 @@ bibliothèque native).
    Sur la TCL MediaTek, la fenêtre restait opaque au-dessus de la vidéo (son sans image) :
    pendant la lecture, vider le fond de la fenêtre et de la racine Compose, et ne rien dessiner
    d'opaque sous l'image. Ne pas utiliser `GlassBackground` sur l'écran de lecture.
+   Qualité : pas de plafond de définition lié à l'écran (`clearViewportSizeConstraints`),
+   image aux proportions du flux (bandes noires dessinées autour, jamais dessous), fréquence
+   de l'écran calée sur la cadence du flux par `preferredDisplayModeId` (`VideoDisplay.kt`) :
+   Android 11 ne fait pas seul un changement de fréquence qui n'est pas « sans coupure ».
 4. **ExoPlayer n'a qu'une sortie vidéo.** Un gestionnaire unique `VideoOutputs` attribue la
    vidéo à une seule vue : le plein écran est prioritaire, le mini-lecteur la récupère à la
    fermeture. Personne d'autre n'appelle `setVideoSurface*`. Mini-lecteur en `TextureView`.
